@@ -30,7 +30,7 @@
 
 ### 直接使用打包好的 exe
 
-新版位于 `dist/无底纹版/Markdown转Word批量转换器.exe`。预览和复制到 Word 的表格都不加底纹，保留表头加粗和单元格边框。程序已经内置 pandoc，目标机器无需安装 pandoc，也无需配置 PATH。
+新版位于 `dist/无分隔线版/Markdown转Word批量转换器.exe`。预览、复制和批量导出时自动去除 Markdown 段落分隔线，保留表格边框、公式和代码中的横线。预览和复制到 Word 的表格仍不加底纹。程序已经内置 pandoc，目标机器无需安装 pandoc，也无需配置 PATH。
 
 ### 在 Word 中保留预览格式
 

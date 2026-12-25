@@ -10,7 +10,83 @@ import md2word as app
 from preview import clipboard_html, preview_page
 
 
+class ExportTests(unittest.TestCase):
+    def test_filename(self):
+        self.assertEqual(app._suggest_docx_name("说明\n\n### 轴承/齿轮:设计"),
+                         "轴承_齿轮_设计.docx")
+        for source in ("无标题", "# CON", "## ..."):
+            self.assertEqual(app._suggest_docx_name(source), "转换文档.docx")
+
+    def test_export_word(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            lua = folder / "layout.lua"
+            lua.write_text(app.LUA_EQNO, encoding="utf8")
+            dst = folder / "设计说明书.docx"
+            opts = ["-f", "markdown+lists_without_preceding_blankline",
+                    "--lua-filter", str(lua)]
+            md = ("### 设计说明书\n\n已知： * 输入功率 $P$ * 转速 $n$\n\n---\n\n"
+                  "| 参数 | 符号 |\n|---|---|\n| 功率 | $P_1$ |\n\n"
+                  r"$$i=\frac{n_1}{n_w}\tag{1}$$")
+            app._export_docx(dst, markdown=md, pandoc=app.find_pandoc(), opts=opts)
+            with zipfile.ZipFile(dst) as z:
+                doc = ET.fromstring(z.read("word/document.xml"))
+                styles = z.read("word/styles.xml").decode()
+            self.assertIn("微软雅黑", styles)
+            self.assertIn("233D57", styles)
+            self.assertEqual(len(doc.findall(".//{*}oMath")), 4)
+            self.assertEqual(len(doc.findall(".//{*}f")), 1)
+            self.assertEqual(len(doc.findall(".//{*}numPr")), 2)
+            self.assertFalse(doc.findall(".//{*}pBdr"))
+            table, equation = doc.findall(".//{*}tbl")
+            self.assertIsNotNone(table.find(".//{*}tblBorders"))
+            self.assertFalse(table.findall(".//{*}shd"))
+            self.assertIsNone(equation.find(".//{*}tblBorders"))
+            self.assertIn("(1)", "".join(equation.itertext()))
+            copy = folder / "副本.docx"
+            app._export_docx(copy, source=dst)
+            original = dst.read_bytes()
+            self.assertEqual(copy.read_bytes(), original)
+            with self.assertRaises(RuntimeError):
+                app._export_docx(dst, markdown=md, pandoc=app.find_pandoc(),
+                                 opts=["--invalid-option-for-test"])
+            self.assertEqual(dst.read_bytes(), original)
+            self.assertFalse(list(folder.glob(".md2word_*")))
+
+
 class ClipboardTests(unittest.TestCase):
+    def test_remove_rules_only(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            src = folder / "sample.md"
+            src.write_text(
+                "设计说明书\n----\n\n说明文字\n\n---\n\n## 设计任务\n\n"
+                "| 名称 | 符号 |\n|---|---|\n| 功率 | $P_1$ |\n\n"
+                "***\n\n传动比\n\n___\n\n~~~\n---\n~~~\n", encoding="utf8")
+            lua = folder / "layout.lua"
+            out = folder / "result.docx"
+            for rules in (app.LUA_NO_RULES, app.LUA_EQNO):
+                lua.write_text(rules, encoding="utf8")
+                cmd = [app.find_pandoc(), str(src), "-f", "markdown", "--lua-filter", str(lua)]
+                html = app._run_markdown_conversion(cmd + ["-t", "html", "--mathml"])
+                self.assertEqual(html.returncode, 0, html.stderr)
+                self.assertNotIn("<hr", html.stdout)
+                self.assertIn("<h2", html.stdout)
+                self.assertIn("<table", html.stdout)
+                self.assertIn("<code>---</code>", html.stdout)
+                merged = app._merge_html_docs([html.stdout, html.stdout])
+                self.assertNotIn("<hr", merged)
+                for render in (preview_page, clipboard_html):
+                    self.assertNotIn("<hr", render(merged + "<hr />"))
+                result = app._run_markdown_conversion(cmd + ["-o", str(out)])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                with zipfile.ZipFile(out) as z:
+                    doc = ET.fromstring(z.read("word/document.xml"))
+                self.assertEqual(len(doc.findall(".//{*}tbl")), 1)
+                self.assertFalse(doc.findall(".//{*}pBdr"))
+                self.assertFalse(doc.findall(".//{*}rect"))
+                self.assertIn("传动比", "".join(doc.itertext()))
+
     def test_table_without_shading(self):
         source = '<table><tr><th>符号</th></tr><tr><td>功率</td></tr></table>'
         for render in (preview_page, clipboard_html):
@@ -56,7 +132,9 @@ class ClipboardTests(unittest.TestCase):
             self.assertIn("减速器", body)
             self.assertIn("#233d57", body)
             self.assertEqual(body.count("<li "), 4)
-            self.assertEqual(body.count("<hr"), 2)
+            self.assertNotIn("<hr", proc.stdout)
+            self.assertNotIn("<hr", body)
+            self.assertIn("提示：", body)
             self.assertEqual(body.count('align="center"'), 2)
             self.assertEqual(body.count('xmlns="http://www.w3.org/1998/Math/MathML"'), 4)
             self.assertNotIn("<img", body)

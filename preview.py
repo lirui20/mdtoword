@@ -17,9 +17,10 @@ _HEADING = ("font-family:'Microsoft YaHei UI','Microsoft YaHei',sans-serif;"
 _LINE = "line-height:21pt;mso-line-height-rule:at-least;"
 _BLOCK = _TEXT + _LINE + "margin:0 0 8pt;"
 _CELL = _TEXT + "border:solid #b8c3cf .75pt;padding:4pt 7.5pt;vertical-align:middle;"
+HEADING_SIZES = (19, 15.5, 13.5, 12, 11, 10)
 _STYLES = {
     **{"h%d" % i: _HEADING + "font-size:%spt;line-height:%dpt;" % (size, round(size * 1.5))
-       for i, size in enumerate((19, 15.5, 13.5, 12, 11, 10), 1)},
+       for i, size in enumerate(HEADING_SIZES, 1)},
     "p": _BLOCK,
     "li": _TEXT + _LINE + "margin:0 0 2pt;",
     "ul": "margin:0 0 8pt;padding-left:36pt;",
@@ -37,7 +38,7 @@ _STYLES = {
 class _PreviewParser(HTMLParser):
     # 输入可以包含原始 HTML。只重建排版标签，链接及图片地址仅供剪贴板使用。
     tags = frozenset("""
-        p br hr h1 h2 h3 h4 h5 h6 div span section article header footer nav
+        p br h1 h2 h3 h4 h5 h6 div span section article header footer nav
         strong b i em u s del ins mark small sub sup a blockquote pre code kbd
         ol ul li dl dt dd figure figcaption table caption colgroup col thead
         tbody tfoot tr th td math semantics annotation mrow mi mn mo mtext
@@ -124,7 +125,7 @@ class _PreviewParser(HTMLParser):
         if self.hidden:
             if tag == self.hidden:
                 self.hidden = None
-        elif tag in self.tags and tag not in ("col", "br", "hr"):
+        elif tag in self.tags and tag not in ("col", "br"):
             if tag == "table" and self.tables:
                 self.tables.pop()
             if tag in ("ul", "ol"):

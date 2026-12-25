@@ -34,6 +34,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
@@ -42,7 +43,7 @@ import wx.dataview
 import wx.html
 import wx.html2
 
-from preview import clipboard_html, preview_page
+from preview import HEADING_SIZES, clipboard_html, preview_page
 
 # --------------------------------------------------------------------------- #
 # 常量
@@ -401,8 +402,15 @@ class ProgressBar(wx.Control):
             dc.SetBrush(wx.Brush(T.ACCENT))
             dc.DrawRoundedRectangle(0, 0, max(filled, h), h, radius)
 
-# 内置 Lua 过滤器：把带 \tag{X} 的块级公式转成“公式居中 + 编号右对齐”的无边框三列表格
-LUA_EQNO = r"""
+# 在 Markdown 解析后只移除分隔线，避免误删表格语法、标题下划线或代码。
+LUA_NO_RULES = r"""
+function HorizontalRule()
+  return {}
+end
+"""
+
+# 公式转换开启时，额外处理独立公式和 \tag 编号。
+LUA_EQNO = LUA_NO_RULES + r"""
 local TEMPLATE = "|  |  |  |\n|:--|:-:|--:|\n|  |  |  |\n"
 
 local function build_numbered(math, tag)
@@ -733,9 +741,8 @@ def _merge_html_docs(docs):
     for d in docs:
         mb = re.search(r"(?is)<body[^>]*>(.*?)</body>", d)
         parts.append(mb.group(1) if mb else d)
-    sep = '<hr style="border:none;border-top:1px solid #ccc;margin:1.2em 0">'
     return ('<!DOCTYPE html><html><head><meta charset="utf-8">' + style
-            + "</head><body>" + sep.join(parts) + "</body></html>")
+            + "</head><body>" + "\n".join(parts) + "</body></html>")
 
 
 def _normalize_equation_tables_html(html_doc):
@@ -780,12 +787,53 @@ def _normalize_equation_tables_html(html_doc):
     return table_re.sub(fix_table, html_doc)
 
 
-def _normalize_equation_tables_docx(path):
+def _preview_docx_styles(raw):
+    """只调整 Pandoc 默认样式。用户指定的参考文档保持原样。"""
+    ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    ET.register_namespace("w", ns)
+    w = "{%s}" % ns
+    root = ET.fromstring(raw)
+    styles = {s.get(w + "styleId"): s for s in root.findall(w + "style")}
+
+    def child(node, tag, **attrs):
+        item = node.find(w + tag)
+        if item is None:
+            item = ET.SubElement(node, w + tag)
+        for key, value in attrs.items():
+            item.set(w + key, str(value))
+        return item
+
+    def font(style, latin, chinese, size, color, bold=False):
+        run = child(style, "rPr")
+        run.clear()
+        child(run, "rFonts", ascii=latin, hAnsi=latin, eastAsia=chinese)
+        if bold:
+            child(run, "b")
+        child(run, "color", val=color)
+        child(run, "sz", val=int(size * 2))
+
+    font(styles["Normal"], "Times New Roman", "宋体", 12, "202B38")
+    for name, after in (("BodyText", 160), ("Compact", 40)):
+        child(child(styles[name], "pPr"), "spacing", before=0, after=after,
+              line=420, lineRule="atLeast")
+    for level, size in enumerate(HEADING_SIZES, 1):
+        style = styles["Heading%d" % level]
+        child(child(style, "pPr"), "spacing", before=240, after=120)
+        font(style, "Microsoft YaHei", "微软雅黑", size, "233D57", bold=True)
+    table = styles["Table"]
+    header = table.find(w + "tblStylePr[@" + w + "type='firstRow']")
+    if header is not None:
+        header[:] = []
+        child(child(header, "rPr"), "b")
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def _normalize_equation_tables_docx(path, preview_styles=False):
     """强制编号公式表在 Word/WPS 中按正文宽度精确对齐。
 
     Pandoc 会生成正确的三列比例，但参考文档中的 Table 样式仍可能注入表格
     缩进、单元格边距或顶部对齐。本函数只修改“中间含 OMML、右侧为编号”的
-    单行三列表格，不碰用户自己的普通表格。
+    单行三列表格。直接导出且没有模板时，同时套用预览的文字样式和普通表格边框。
     """
     with zipfile.ZipFile(path, "r") as zin:
         infos = zin.infolist()
@@ -797,6 +845,14 @@ def _normalize_equation_tables_docx(path):
         return 0
     xml = raw.decode("utf-8")
     changed = 0
+    if preview_styles:
+        files["word/styles.xml"] = _preview_docx_styles(files["word/styles.xml"])
+        borders = "<w:tblBorders>" + "".join(
+            '<w:%s w:val="single" w:sz="6" w:color="B8C3CF" />' % edge
+            for edge in ("top", "left", "bottom", "right", "insideH", "insideV")
+        ) + "</w:tblBorders>"
+        # 先给普通表格加边框，编号公式表由下方的 clean_tblpr 移除边框。
+        xml = xml.replace("<w:tblLook ", borders + "<w:tblLook ")
 
     def force_ppr(cell, align):
         def update(match):
@@ -857,7 +913,7 @@ def _normalize_equation_tables_docx(path):
             '</w:tblCellMar>')
         def clean_tblpr(tblpr_match):
             inner = tblpr_match.group(0)[9:-10]
-            for prop in ("tblW", "jc", "tblInd", "tblLayout", "tblCellMar"):
+            for prop in ("tblW", "jc", "tblInd", "tblLayout", "tblCellMar", "tblBorders"):
                 inner = re.sub(
                     r'<w:%s\b[^>]*/>|<w:%s\b[^>]*>.*?</w:%s>' %
                     (prop, prop, prop), "", inner, flags=re.S)
@@ -878,7 +934,7 @@ def _normalize_equation_tables_docx(path):
         return table
 
     xml = re.sub(r'<w:tbl>.*?</w:tbl>', fix_table, xml, flags=re.S)
-    if not changed:
+    if not changed and not preview_styles:
         return 0
     files[name] = xml.encode("utf-8")
 
@@ -892,6 +948,38 @@ def _normalize_equation_tables_docx(path):
         if os.path.exists(tmp):
             os.remove(tmp)
     return changed
+
+
+def _suggest_docx_name(markdown):
+    heading = re.search(r"^ {0,3}#{1,6}[ \t]+(.+)$", markdown, re.M)
+    title = heading[1].strip(" #*\t\r") if heading else ""
+    title = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", title)[:80].rstrip(". ")
+    if not title or re.match(r"^(CON|PRN|AUX|NUL|COM\d|LPT\d)(\.|$)", title, re.I):
+        title = "转换文档"
+    return title + ".docx"
+
+
+def _export_docx(dst, *, source=None, markdown=None, pandoc=None, opts=()):
+    """先在目标目录旁写好完整文档。转换失败或文件被占用时保留原文件。"""
+    dst = Path(dst)
+    with tempfile.TemporaryDirectory(dir=dst.parent, prefix=".md2word_") as temp:
+        output = Path(temp) / "result.docx"
+        if source:
+            if Path(source).resolve() == dst.resolve():
+                if not dst.is_file():
+                    raise FileNotFoundError(str(dst))
+                return
+            shutil.copyfile(source, output)
+        else:
+            src = Path(temp) / "input.md"
+            src.write_text(markdown, encoding="utf-8")
+            cmd = [pandoc, str(src), "-o", str(output), "--standalone", *opts]
+            proc = _run_markdown_conversion(cmd)
+            if proc.returncode or not output.is_file():
+                raise RuntimeError(proc.stderr.strip() or "未生成 Word 文件，请检查转换参数。")
+            custom = any(arg.split("=", 1)[0] == "--reference-doc" for arg in opts)
+            _normalize_equation_tables_docx(str(output), preview_styles=not custom)
+        os.replace(output, dst)
 
 
 # --------------------------------------------------------------------------- #
@@ -938,10 +1026,17 @@ class PreviewCard(Card):
         note = "字体和分页以 Word / WPS 为准。"
         if self.basic:
             note = "基础预览 · 公式以 TeX 显示。 " + note
-        footer = wx.StaticText(self, label=note)
+        footer = wx.StaticText(self, label=note, style=wx.ST_ELLIPSIZE_END)
         footer.SetFont(ui_font(9))
         footer.SetForegroundColour(T.TEXT_MUTED)
-        layout.Add(footer, 0, wx.ALL, T.PAD)
+        bottom = wx.BoxSizer(wx.HORIZONTAL)
+        bottom.Add(footer, 1, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+        self.btn_export = FlatButton(self, "导出 Word", kind="primary", size=(-1, 34))
+        self.btn_export.Disable()
+        bottom.Add(self.btn_export, 0)
+        layout.AddSpacer(10)
+        layout.Add(bottom, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, T.PAD)
+        layout.AddSpacer(10)
         self.SetSizer(layout)
         self.reset()
 
@@ -990,7 +1085,9 @@ class MainFrame(wx.Frame):
         self._dst_by_src = {}    # 源文件 -> 输出文件
         self._preview_request = None
         self._preview_running = False
-        self._preview_from_input = False
+        self._preview_input = None
+        self._batch_copy_text = None
+        self._export_dir = ""
 
         self._apply_icon()
         self._build_ui()
@@ -1035,7 +1132,7 @@ class MainFrame(wx.Frame):
         lc.Add(self._title(left_card, "Markdown 输入"), 0)
         hint = self._muted(
             left_card,
-            "转换后在右侧预览，可直接粘贴到 Word / WPS。")
+            "可直接导出 Word，或转换后预览并复制。")
         hint.Wrap(420)
         lc.Add(hint, 0, wx.TOP, 4)
 
@@ -1205,6 +1302,7 @@ class MainFrame(wx.Frame):
         self.btn_preview.Bind(wx.EVT_BUTTON, lambda evt: self._show_page(0))
         self.btn_batch.Bind(wx.EVT_BUTTON, lambda evt: self._show_page(1))
         self.preview.files.Bind(wx.EVT_CHOICE, self._preview_selected_file)
+        self.preview.btn_export.Bind(wx.EVT_BUTTON, self.on_export_word)
         self.txt_md.Bind(wx.EVT_TEXT, self._input_changed)
         self.btn_add_files.Bind(wx.EVT_BUTTON, self.on_add_files)
         self.btn_add_dir.Bind(wx.EVT_BUTTON, self.on_add_dir)
@@ -1230,9 +1328,15 @@ class MainFrame(wx.Frame):
 
     def _input_changed(self, evt):
         evt.Skip()
-        if self._preview_from_input:
+        if not self.busy and (self.preview.files.GetCount() or self._batch_copy_text is not None):
+            self._batch_copy_text = None
+            self._preview_request = None
+            self.preview.reset()
+        self._update_export_button()
+        if self._preview_input is not None:
+            self._preview_request = None
             if self.txt_md.IsEmpty():
-                self._preview_from_input = False
+                self._preview_input = None
                 self.preview.reset()
             else:
                 self.preview.status.SetLabel("输入已修改，请重新转换")
@@ -1241,8 +1345,10 @@ class MainFrame(wx.Frame):
         index = self.preview.files.GetSelection()
         if index == wx.NOT_FOUND:
             return
-        self._preview_from_input = False
+        self._preview_input = None
+        self._batch_copy_text = None
         self._preview_request = (self.last_outputs[index], index)
+        self._update_export_button()
         self.preview.display("", "正在读取 Word 文档…")
         if not self._preview_running:
             self._start_file_preview()
@@ -1273,7 +1379,13 @@ class MainFrame(wx.Frame):
         if request is not self._preview_request:
             self._start_file_preview()
             return
-        if error:
+        if request[1] is None:
+            self._preview_request = None
+            if error:
+                self.preview.status.SetLabel("已导出，预览加载失败")
+            else:
+                self.preview.display(page, "已导出 · " + os.path.basename(request[0]))
+        elif error:
             self.log("预览失败：%s" % error, T.ERR)
             self.preview.display("", "预览失败，请查看转换日志")
         else:
@@ -1353,6 +1465,8 @@ class MainFrame(wx.Frame):
                   self.btn_md_clear, self.btn_md_paste):
             w.Enable(not busy)
         self.chk_recursive.Enable(not busy)
+        self.preview.files.Enable(not busy)
+        self._update_export_button()
         self.on_toggle_outdir(None)
 
     # ---------------------------------------------------------------- 事件 --
@@ -1409,6 +1523,7 @@ class MainFrame(wx.Frame):
         self.last_outputs = []
         self._dst_by_src = {}
         self.btn_copy.Enable(False)
+        self._update_export_button()
         self.log("已清空列表。")
 
     def on_toggle_outdir(self, _evt):
@@ -1464,15 +1579,14 @@ class MainFrame(wx.Frame):
 
     # ------------------------------------------------- 生成“可粘贴”富文本 --
     def _common_pandoc_opts(self):
-        """HTML 输出复用的公共 pandoc 选项（在界面线程里取值）。"""
+        """粘贴预览和直接导出共用的 Pandoc 选项（在界面线程里取值）。"""
         opts = []
         from_fmt = self._resolve_from_format()
         if from_fmt:
             opts += ["-f", from_fmt]
         if self.chk_toc.GetValue():
             opts += ["--toc"]
-        if self.chk_math.GetValue():
-            opts += ["--lua-filter", self._ensure_eqno_filter()]
+        opts += ["--lua-filter", self._ensure_layout_filter()]
         extra = self.txt_extra.GetValue().strip()
         if extra:
             opts += self._split_args(extra)
@@ -1501,6 +1615,9 @@ class MainFrame(wx.Frame):
     def _copy_worker(self, sources, opts, cleanup_dir, basic):
         docs = []
         try:
+            # 批量复制得到的合并预览没有对应的单个 DOCX，保留该次输入快照。
+            batch_text = None if cleanup_dir else "\n\n".join(
+                Path(src).read_text(encoding="utf-8-sig") for src in sources)
             for src in sources:
                 docs.append(self._run_pandoc_html(src, opts))
             merged = _merge_html_docs(docs)
@@ -1517,13 +1634,13 @@ class MainFrame(wx.Frame):
         except Exception as ex:
             self.log("预览失败：%s" % ex, T.ERR)
             page = None
-        wx.CallAfter(self._copy_done, (rich, plain, page), None)
+        wx.CallAfter(self._copy_done, (rich, plain, page, batch_text), None)
 
     def _copy_done(self, payload, err, retry=0):
         if not self:
             return
         if payload:
-            html_doc, plain, page = payload
+            html_doc, plain, page, batch_text = payload
             copied = self._set_clipboard_rich(html_doc, plain)
             if not copied and retry < 4:
                 # 剪贴板管理器或 Office 可能正在读写，避免阻塞主线程。
@@ -1542,12 +1659,14 @@ class MainFrame(wx.Frame):
             self.log("✓ 已复制富文本（含 Word 公式）到剪贴板（%d 字符）。" % len(plain),
                      COL_STATUS_OK)
         self._preview_request = None
-        self._preview_from_input = converted_input is not None
+        self._preview_input = converted_input
+        self._batch_copy_text = batch_text
         self.preview.files.Clear()
         self.preview.files.Hide()
         self.preview.Layout()
+        self._update_export_button()
         status = "已复制 · Word 中选「粘贴 ▾ → 保留源格式」" if copied else "已转换，复制失败"
-        if self._preview_from_input and converted_input != self.txt_md.GetValue():
+        if converted_input is not None and converted_input != self.txt_md.GetValue():
             status = "输入已修改，请重新转换"
         self.preview.display(page or "", status if page else "预览失败，请查看转换日志")
         self._show_page(0)
@@ -1628,6 +1747,94 @@ class MainFrame(wx.Frame):
             f.write(md)
         self._start_rich_copy([md_path], cleanup_dir=tmpdir, button=self.btn_md_convert)
 
+    def _update_export_button(self):
+        file_selected = self.preview.files.GetSelection() != wx.NOT_FOUND
+        batch = file_selected or self._batch_copy_text is not None
+        btn = self.preview.btn_export
+        btn.Enable(not self.busy and (batch or not self.txt_md.IsEmpty()))
+        hint = "另存当前预览的 Word 文档" if batch else "将左侧最新内容保存为 Word 文档"
+        if btn.GetToolTipText() != hint:
+            btn.SetToolTip(hint)
+
+    def on_export_word(self, _evt):
+        if self.busy:
+            return
+        index = self.preview.files.GetSelection()
+        source = self.last_outputs[index] if index != wx.NOT_FOUND else None
+        from_input = source is None and self._batch_copy_text is None
+        markdown = self.txt_md.GetValue() if from_input else self._batch_copy_text
+        opts = []
+        if not source:
+            if not markdown or not markdown.strip():
+                wx.MessageBox("请先输入 Markdown 内容。", "导出 Word", wx.OK | wx.ICON_INFORMATION)
+                return
+            if not self.pandoc:
+                wx.MessageBox("未找到 Pandoc，无法导出。", "导出 Word", wx.OK | wx.ICON_ERROR)
+                return
+            ref = self.txt_ref.GetValue().strip()
+            if ref and not os.path.isfile(ref):
+                wx.MessageBox("参考样式文档不存在：\n" + ref, "导出 Word", wx.OK | wx.ICON_ERROR)
+                return
+            try:
+                opts = self._common_pandoc_opts()
+            except OSError as ex:
+                wx.MessageBox(str(ex), "导出失败", wx.OK | wx.ICON_ERROR)
+                return
+            if ref:
+                opts += ["--reference-doc", ref]
+
+        name = Path(source).stem + " - 副本.docx" if source else _suggest_docx_name(markdown)
+        with wx.FileDialog(self, "导出 Word 文档", defaultDir=self._export_dir,
+                           defaultFile=name, wildcard="Word 文档 (*.docx)|*.docx",
+                           style=wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT) as dialog:
+            if dialog.ShowModal() != wx.ID_OK:
+                return
+            dst = Path(dialog.GetPath())
+        if dst.suffix.lower() != ".docx":
+            dst = Path(str(dst) + ".docx")
+            if dst.exists() and wx.MessageBox(
+                    f"文件已存在，是否替换？\n{dst}", "确认覆盖",
+                    wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION) != wx.YES:
+                return
+        self._set_busy(True)
+        self.preview.btn_export.SetLabel("导出中…")
+        threading.Thread(target=self._export_worker,
+                         args=(dst, source, markdown, opts, from_input), daemon=True).start()
+
+    def _export_worker(self, dst, source, markdown, opts, from_input):
+        error = None
+        try:
+            _export_docx(dst, source=source, markdown=markdown, pandoc=self.pandoc, opts=opts)
+        except PermissionError:
+            error = "文件可能正在使用，或没有写入权限。请关闭占用文件的程序或选择其他位置。"
+        except Exception as ex:
+            error = str(ex)
+        wx.CallAfter(self._export_done, dst, markdown, from_input, error)
+
+    def _export_done(self, dst, markdown, from_input, error):
+        if not self:
+            return
+        self.preview.btn_export.SetLabel("导出 Word")
+        self._set_busy(False)
+        if error:
+            wx.MessageBox(f"{error}\n\n{dst}", "导出失败", wx.OK | wx.ICON_ERROR)
+            return
+        self._export_dir = str(dst.parent)
+        self.log("✓ 已导出 Word 文档：" + str(dst), COL_STATUS_OK)
+        status = self.preview.status
+        status.SetToolTip(str(dst))
+        if from_input and self.txt_md.GetValue() != markdown:
+            status.SetLabel("已导出，后续修改尚未保存")
+            return
+        if from_input and self._preview_input != markdown:
+            self._preview_input = markdown
+            self._preview_request = (str(dst), None)
+            self.preview.display("", "已导出，正在读取 Word 文档…")
+            if not self._preview_running:
+                self._start_file_preview()
+        else:
+            status.SetLabel("已导出 · " + dst.name)
+
     def on_close(self, evt):
         if self.busy:
             if wx.MessageBox("转换正在进行中，确定要退出吗？", "确认",
@@ -1672,7 +1879,8 @@ class MainFrame(wx.Frame):
 
         jobs = self._build_jobs(to_source, outdir, ref)
         self._preview_request = None
-        self._preview_from_input = False
+        self._preview_input = None
+        self._batch_copy_text = None
         self.preview.reset()
         self._dst_by_src = {j["src"]: j["dst"] for j in jobs}
         self.last_outputs = []
@@ -1686,11 +1894,13 @@ class MainFrame(wx.Frame):
         self.log("输入格式：%s" % (self._resolve_from_format() or "自动识别"), COL_STATUS_OK)
         threading.Thread(target=self._worker, args=(jobs,), daemon=True).start()
 
-    def _ensure_eqno_filter(self):
-        """把内置的 \\tag 处理过滤器写入临时文件，返回其路径。"""
-        path = os.path.join(tempfile.gettempdir(), "md2word_eqno.lua")
+    def _ensure_layout_filter(self):
+        """预览、复制及导出都去掉分隔线，公式处理由用户选项控制。"""
+        math_enabled = self.chk_math.GetValue()
+        name = "md2word_layout_math.lua" if math_enabled else "md2word_layout.lua"
+        path = os.path.join(tempfile.gettempdir(), name)
         with open(path, "w", encoding="utf-8") as f:
-            f.write(LUA_EQNO)
+            f.write(LUA_EQNO if math_enabled else LUA_NO_RULES)
         return path
 
     def _resolve_from_format(self):
@@ -1719,7 +1929,7 @@ class MainFrame(wx.Frame):
         from_fmt = self._resolve_from_format()
         extra = self.txt_extra.GetValue().strip()
         toc = self.chk_toc.GetValue()
-        eqno_lua = self._ensure_eqno_filter() if self.chk_math.GetValue() else None
+        layout_lua = self._ensure_layout_filter()
 
         for i, e in enumerate(self.entries):
             src = e["path"]
@@ -1737,8 +1947,7 @@ class MainFrame(wx.Frame):
                 cmd += ["--reference-doc", ref]
             if toc:
                 cmd += ["--toc"]
-            if eqno_lua:
-                cmd += ["--lua-filter", eqno_lua]
+            cmd += ["--lua-filter", layout_lua]
             if extra:
                 # 粗略按空白切分，支持引号包裹的参数
                 cmd += self._split_args(extra)
@@ -1868,14 +2077,18 @@ def _self_test_pandoc():
             dst = os.path.join(tmpdir, "output.docx")
             with open(src, "w", encoding="utf-8") as f:
                 f.write("# Pandoc self test\n\n$y = ax + b$\n\n---\n** 提示：** 公式测试\n---\n")
-            cmd = [pandoc, src, "-f", "markdown+tex_math_single_backslash"]
+            lua = Path(tmpdir) / "layout.lua"
+            lua.write_text(LUA_EQNO, encoding="utf-8")
+            cmd = [pandoc, src, "-f", "markdown+tex_math_single_backslash",
+                   "--lua-filter", str(lua)]
             html_result = _run_markdown_conversion(cmd + ["-t", "html", "--mathml"], timeout=30)
-            if (html_result.returncode or html_result.stdout.count("<hr") != 2
+            if (html_result.returncode or "<hr" in html_result.stdout
                     or "<strong>提示：</strong>" not in html_result.stdout
                     or "<math " not in html_result.stdout):
                 return 6
-            proc = _run_markdown_conversion(cmd + ["-o", dst, "--standalone"], timeout=30)
-            if proc.returncode != 0 or not os.path.isfile(dst):
+            _export_docx(dst, markdown=Path(src).read_text(encoding="utf-8"),
+                         pandoc=pandoc, opts=cmd[2:])
+            if not os.path.isfile(dst):
                 return 4
             if os.path.getsize(dst) < 1000:
                 return 5
