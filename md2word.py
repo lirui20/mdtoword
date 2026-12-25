@@ -42,7 +42,7 @@ import wx.dataview
 import wx.html
 import wx.html2
 
-from preview import preview_page
+from preview import clipboard_html, preview_page
 
 # --------------------------------------------------------------------------- #
 # 常量
@@ -289,6 +289,8 @@ class Card(wx.Panel):
         self.Bind(wx.EVT_ERASE_BACKGROUND, lambda _e: None)
 
     def _on_paint(self, _evt):
+        if not self or self.IsBeingDeleted():
+            return
         dc = wx.AutoBufferedPaintDC(self)
         dc.SetBackground(wx.Brush(self.GetParent().GetBackgroundColour()))
         dc.Clear()
@@ -345,6 +347,8 @@ class TextField(wx.Panel):
         evt.Skip()
 
     def _on_paint(self, _evt):
+        if not self or self.IsBeingDeleted():
+            return
         dc = wx.AutoBufferedPaintDC(self)
         dc.SetBackground(wx.Brush(self.GetParent().GetBackgroundColour()))
         dc.Clear()
@@ -456,10 +460,9 @@ function Math(el)
   return nil
 end
 
-function Para(el)
-  -- Pandoc 允许 $$...$$ 与普通文字处于同一段。旧逻辑只处理“整段仅有
-  -- 一个公式”的情况，导致“前文 $$...\tag{1}$$ 后文”中的 \tag 未被移除。
-  -- 这里把这种混合段落拆成前文、编号公式表格、后文三个块。
+-- Word 不会为段落内的 MathML 自动建立独立段落。普通段落和紧凑
+-- 列表项（Plain）都要拆开，行内数学仍留在原来的文字中。
+local function split_display_math(el)
   local blocks = {}
   local pending = {}
   local found = false
@@ -474,13 +477,13 @@ function Para(el)
 
   for _, inline in ipairs(el.content) do
     if inline.t == "Math" and inline.mathtype == "DisplayMath" then
+      flush_pending()
+      found = true
       local tag = inline.text:match("\\tag%s*{([^}]*)}")
       if tag then
-        flush_pending()
         table.insert(blocks, build_numbered(inline, tag))
-        found = true
       else
-        table.insert(pending, inline)
+        table.insert(blocks, pandoc.Para({inline}))
       end
     else
       table.insert(pending, inline)
@@ -493,6 +496,9 @@ function Para(el)
   end
   return nil
 end
+
+Para = split_display_math
+Plain = split_display_math
 
 function CodeBlock(el)
   -- 常见 AI/编辑器会用 ```math ... ``` 表示公式，但 Pandoc 默认把它当
@@ -558,6 +564,107 @@ def find_pandoc():
         if c and os.path.isfile(c):
             return c
     return None
+
+
+_AI_LABEL = re.compile(
+    r"^( {0,3})(\*\*|\\\*\\\*)[ \t\u3000]*([^*\\\r\n]{1,40}?[：:])[ \t\u3000]*\2")
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+
+
+_INLINE_TOKENS = re.compile(
+    r"(?P<code>`+).*?(?P=code)|(?P<dollar>\${1,2})(?:\\.|[^$\\])+(?P=dollar)"
+    r"|\\\(.*?\\\)|\\\[.*?\\\]|(?P<bullet>(?<=\s)[*•](?=\s+\S))")
+
+
+def _split_ai_bullets(line):
+    """还原千问将多项合到同一行的列表，跳过公式、代码、表格和普通乘法。"""
+    if (" * " not in line and " • " not in line) or "|" in line:
+        return line
+    cuts = [m.start() for m in _INLINE_TOKENS.finditer(line) if m.group("bullet")]
+    if not cuts:
+        return line
+    prefix = line[:cuts[0]].rstrip()
+    if not prefix:
+        return line
+    first = line[cuts[0]+1:].lstrip()
+    # 单个星号只有后接明确的粗体标签时才当项目符号。
+    if not (first.startswith("**") or line[cuts[0]] == "•" or
+            (len(cuts) >= 2 and (prefix.endswith(("：", ":", "。", "**", "$$"))
+                                 or prefix.startswith(("* ", "- "))))):
+        return line
+    cuts.append(len(line))
+    items = ["* " + line[a+1:b].strip() for a, b in zip(cuts, cuts[1:])]
+    return "\n".join([prefix, *items])
+
+
+def _normalize_ai_markdown(text):
+    """修复千问等网页复制时紧邻加粗段落的分隔线，保留 YAML 和代码。"""
+    lines = text.split("\n")
+    fence = None
+    math_end = None
+    for i, line in enumerate(lines):
+        if fence:
+            if fence.fullmatch(line):
+                fence = None
+            continue
+        if math_end:
+            if math_end in line:
+                math_end = None
+            continue
+        if line.count("$$") % 2 or (r"\[" in line and r"\]" not in line):
+            math_end = "$$" if line.count("$$") % 2 else r"\]"
+            continue
+        opening = _FENCE.match(line)
+        if opening:
+            marker = opening[1]
+            fence = re.compile(r" {0,3}" + marker[0] + r"{%d,}\s*" % len(marker))
+            continue
+        if line.startswith(("    ", "\t")):
+            continue
+        line = re.sub(r"^( {0,3})[•●]\s+", r"\1* ", line)
+        lines[i] = line = _split_ai_bullets(line)
+        if not line.lstrip(" ").startswith(("**", r"\*\*")):
+            continue
+
+        # 只修复段首标签，例如「\*\* 提示：\*\*」，不全局取消 Markdown 转义。
+        lines[i] = _AI_LABEL.sub(r"\1**\3**", line)
+        before = i - 1
+        while before >= 0 and not lines[before].strip():
+            before -= 1
+        if before < 0 or lines[before].strip() != "---":
+            continue
+        # 分隔线后没有空行会触发 YAML 解析；上下两条线紧贴文字还会
+        # 被当成单列表格或二级标题。保留分隔线，在正文一侧补空行。
+        if before == i - 1:
+            lines[i] = "\n" + lines[i]
+        end = i + 1
+        while end < len(lines) and lines[end].strip():
+            if _FENCE.match(lines[end]):
+                break
+            if lines[end].strip() == "---":
+                lines[end] = "\n---"
+                break
+            end += 1
+    return "\n".join(lines)
+
+
+def _run_markdown_conversion(cmd, timeout=None):
+    """粘贴、复制和批量导出共用输入处理；仅在确有修正时用 stdin 传入副本。"""
+    fmt = cmd[cmd.index("-f") + 1] if "-f" in cmd else "markdown"
+    source = None
+    if re.match(r"^markdown(?:[+-]|$)", fmt):
+        raw = Path(cmd[1]).read_bytes()
+        if b"*" in raw or "•".encode() in raw or "●".encode() in raw:
+            text = raw.decode("utf-8-sig").replace("\r\n", "\n")
+            cleaned = _normalize_ai_markdown(text)
+            if cleaned != text:
+                source = cleaned
+                cmd = [cmd[0], "-", *cmd[2:]]
+                if "-f" not in cmd:
+                    cmd += ["-f", "markdown"]
+    return subprocess.run(cmd, input=source, capture_output=True, text=True, timeout=timeout,
+                          encoding="utf-8", errors="replace",
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 # --------------------------------------------------------------------------- #
@@ -1373,12 +1480,8 @@ class MainFrame(wx.Frame):
 
     def _run_pandoc_html(self, src, opts):
         """把单个 md 源文件转成带 MathML 的完整 HTML（在后台线程调用）。"""
-        cmd = [self.pandoc, src, "-t", "html", "--standalone", "--mathml"] + opts
-        kwargs = {}
-        if sys.platform.startswith("win"):
-            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-        proc = subprocess.run(cmd, capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", **kwargs)
+        cmd = [self.pandoc, src, "-t", "html", "--standalone", "--mathml", "--wrap=none"] + opts
+        proc = _run_markdown_conversion(cmd)
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout or "").strip()
             raise RuntimeError(err or ("pandoc 返回 %d" % proc.returncode))
@@ -1401,7 +1504,8 @@ class MainFrame(wx.Frame):
             for src in sources:
                 docs.append(self._run_pandoc_html(src, opts))
             merged = _merge_html_docs(docs)
-            plain = _html_to_text(merged)
+            rich = clipboard_html(merged)
+            plain = _html_to_text(rich)
         except Exception as ex:
             wx.CallAfter(self._copy_done, None, str(ex))
             return
@@ -1413,22 +1517,27 @@ class MainFrame(wx.Frame):
         except Exception as ex:
             self.log("预览失败：%s" % ex, T.ERR)
             page = None
-        wx.CallAfter(self._copy_done, (merged, plain, page), None)
+        wx.CallAfter(self._copy_done, (rich, plain, page), None)
 
-    def _copy_done(self, payload, err):
+    def _copy_done(self, payload, err, retry=0):
         if not self:
             return
+        if payload:
+            html_doc, plain, page = payload
+            copied = self._set_clipboard_rich(html_doc, plain)
+            if not copied and retry < 4:
+                # 剪贴板管理器或 Office 可能正在读写，避免阻塞主线程。
+                wx.CallLater(60 * (retry + 1), self._copy_done, payload, err, retry + 1)
+                return
         converted_input, self._copy_input = self._copy_input, None
         self._set_busy(False)
         btn = getattr(self, "_copy_button", None)
         if btn is not None and getattr(self, "_copy_label", None):
             btn.SetLabel(self._copy_label)
-        if err:
+        if not payload:
             self.log("✗ 生成可粘贴内容失败：%s" % err, COL_STATUS_ERR)
             wx.MessageBox("生成失败：\n%s" % err, "错误", wx.OK | wx.ICON_ERROR)
             return
-        html_doc, plain, page = payload
-        copied = self._set_clipboard_rich(html_doc, plain)
         if copied:
             self.log("✓ 已复制富文本（含 Word 公式）到剪贴板（%d 字符）。" % len(plain),
                      COL_STATUS_OK)
@@ -1437,7 +1546,7 @@ class MainFrame(wx.Frame):
         self.preview.files.Clear()
         self.preview.files.Hide()
         self.preview.Layout()
-        status = "已复制富文本，可粘贴到 Word / WPS" if copied else "已转换，复制失败"
+        status = "已复制 · Word 中选「粘贴 ▾ → 保留源格式」" if copied else "已转换，复制失败"
         if self._preview_from_input and converted_input != self.txt_md.GetValue():
             status = "输入已修改，请重新转换"
         self.preview.display(page or "", status if page else "预览失败，请查看转换日志")
@@ -1587,15 +1696,17 @@ class MainFrame(wx.Frame):
     def _resolve_from_format(self):
         """根据“公式转换”选项，确保输入格式启用 LaTeX 数学解析。
 
-        - 选项关闭：原样返回用户填写的输入格式。
+        - Markdown 默认识别正文后紧跟的列表，允许显式关闭这一扩展。
         - 选项开启：在格式串上追加 tex_math_dollars / tex_math_single_backslash；
           若用户留空，则改用 markdown（其块级公式解析比 gfm 稳，gfm 会把
           单独一行的 `=` 误判为 setext 标题而打断 $$...$$）。
         """
-        fmt = self.txt_from.GetValue().strip()
+        fmt = self.txt_from.GetValue().strip() or "markdown"
+        if re.match(r"^markdown(?:[+-]|$)", fmt) and "lists_without_preceding_blankline" not in fmt:
+            fmt += "+lists_without_preceding_blankline"
         if not self.chk_math.GetValue():
             return fmt
-        base = fmt if fmt else "markdown"
+        base = fmt
         for ext in ("tex_math_dollars", "tex_math_single_backslash"):
             if ext not in base:
                 base += "+" + ext
@@ -1672,13 +1783,8 @@ class MainFrame(wx.Frame):
                 wx.CallAfter(self.gauge.SetValue, self.gauge.GetValue() + 1)
                 continue
 
-            kwargs = {}
-            if sys.platform.startswith("win"):
-                kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
             try:
-                proc = subprocess.run(
-                    job["cmd"], capture_output=True, text=True,
-                    encoding="utf-8", errors="replace", **kwargs)
+                proc = _run_markdown_conversion(job["cmd"])
             except Exception as ex:
                 fail += 1
                 wx.CallAfter(self._set_status, idx, "失败", T.ERR)
@@ -1756,17 +1862,19 @@ def _self_test_pandoc():
     pandoc = find_pandoc()
     if not pandoc:
         return 2
-    kwargs = {}
-    if sys.platform.startswith("win"):
-        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
     try:
         with tempfile.TemporaryDirectory(prefix="md2word_selftest_") as tmpdir:
             src = os.path.join(tmpdir, "input.md")
             dst = os.path.join(tmpdir, "output.docx")
             with open(src, "w", encoding="utf-8") as f:
-                f.write("# Pandoc self test\n\n$y = ax + b$\n")
-            proc = subprocess.run([pandoc, src, "-o", dst, "--standalone"],
-                                  capture_output=True, timeout=30, **kwargs)
+                f.write("# Pandoc self test\n\n$y = ax + b$\n\n---\n** 提示：** 公式测试\n---\n")
+            cmd = [pandoc, src, "-f", "markdown+tex_math_single_backslash"]
+            html_result = _run_markdown_conversion(cmd + ["-t", "html", "--mathml"], timeout=30)
+            if (html_result.returncode or html_result.stdout.count("<hr") != 2
+                    or "<strong>提示：</strong>" not in html_result.stdout
+                    or "<math " not in html_result.stdout):
+                return 6
+            proc = _run_markdown_conversion(cmd + ["-o", dst, "--standalone"], timeout=30)
             if proc.returncode != 0 or not os.path.isfile(dst):
                 return 4
             if os.path.getsize(dst) < 1000:
