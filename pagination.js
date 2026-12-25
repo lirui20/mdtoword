@@ -1,0 +1,286 @@
+// 此脚本仅由本地程序在经过白名单过滤的预览页加载后注入。
+(() => {
+  const main = document.querySelector("main");
+  if (!main || main.dataset.ready) return;
+  const send = data => window.previewBridge.postMessage(JSON.stringify(data));
+  const original = main.cloneNode(true);
+  const pages = [];
+  let area, current = 0, bottom;
+  function nextPage() {
+    const slot = document.createElement("section");
+    slot.className = "sheet";
+    slot.dataset.page = pages.length + 1;
+    slot.innerHTML = '<div class="paper"><div class="content"></div></div>';
+    main.append(slot);
+    pages.push(slot);
+    area = slot.firstChild.firstChild;
+    bottom = area.getBoundingClientRect().bottom;
+  }
+  const fits = (node, reserve=0) => node.getBoundingClientRect().bottom + reserve <= bottom + 0.5;
+  function place(node, reserve=0) {
+    const occupied = !!area.firstChild;
+    area.append(node);
+    if (fits(node, reserve)) return;
+    const height = node.getBoundingClientRect().height;
+    if (height > area.clientHeight && node.matches("p,pre,blockquote,li") && !node.querySelector("table,ul,ol")) {
+      splitText(node, occupied);
+      return;
+    }
+    if (occupied) {
+      node.remove();
+      nextPage();
+      area.append(node);
+    }
+    if (!fits(node)) shrink(node);
+  }
+
+  // 单页也容纳不下的整行表格或超高图片，缩小后仍然能看全。
+  function shrink(node) {
+    const ratio = (area.clientHeight - 32) / node.getBoundingClientRect().height;
+    if (ratio < 1) node.style.zoom = String(ratio);
+  }
+
+  // 利用 Range 的实际行框定位跨页处，数学对象始终作为一个整体。
+  function splitText(node, occupied) {
+    while (!fits(node)) {
+      const walker = document.createTreeWalker(node, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+        acceptNode(n) {
+          if (n.nodeType === 3) return NodeFilter.FILTER_ACCEPT;
+          if (n.localName === "math" || n.localName === "br") return NodeFilter.FILTER_ACCEPT;
+          return NodeFilter.FILTER_SKIP;
+        }
+      });
+      const r = document.createRange();
+      r.setStart(node, 0);
+      let n, found = false;
+      while ((n = walker.nextNode())) {
+        if (n.parentElement.closest("math")) continue;
+        r.setEndAfter(n);
+        if (fits(r)) continue;
+        if (n.nodeType === 3) {
+          let lo = 0, hi = n.length;
+          while (lo < hi) {
+            const mid = Math.ceil((lo + hi) / 2);
+            r.setEnd(n, mid);
+            if (fits(r)) lo = mid; else hi = mid - 1;
+          }
+          if (lo && /[\uD800-\uDBFF]/.test(n.data[lo-1])) lo--;
+          r.setEnd(n, lo);
+        } else r.setEndBefore(n);
+        found = true;
+        break;
+      }
+      if (!found || !r.toString().trim()) {
+        if (!occupied) { shrink(node); break; }
+        node.remove();
+        nextPage();
+        area.append(node);
+        occupied = false;
+        continue;
+      }
+      const first = node.cloneNode(false);
+      first.append(r.extractContents());
+      node.before(first);
+      node.remove();
+      nextPage();
+      area.append(node);
+      occupied = false;
+    }
+  }
+
+  function placeTable(table) {
+    if (table.classList.contains("md2word-equation") || !table.tBodies.length ||
+        table.querySelector("[rowspan]")) return place(table);
+    // 先按整张表测量列宽，再按行放置，续页表头不参与复制。
+    area.append(table);
+    if (fits(table)) return;
+    const rows = Array.from(table.tBodies).flatMap(body => Array.from(body.rows));
+    if (!rows.length) { table.remove(); return place(table); }
+    const cells = Array.from(table.rows).find(row => [...row.cells].every(c=>c.colSpan===1))?.cells;
+    const widths = cells ? Array.from(cells,c=>c.getBoundingClientRect().width) : [];
+    table.remove();
+    const shell = table.cloneNode(false);
+    shell.style.tableLayout = "fixed";
+    if (widths.length) {
+      const cols = document.createElement("colgroup");
+      for (const width of widths) {
+        const col = document.createElement("col");
+        col.style.width = width + "px";
+        cols.append(col);
+      }
+      shell.append(cols);
+    }
+    if (table.tHead) shell.append(table.tHead.cloneNode(true));
+    function part(repeat) {
+      const t = shell.cloneNode(true);
+      if (repeat && t.tHead) t.tHead.dataset.repeat = "1";
+      if (!repeat && table.caption) t.prepend(table.caption);
+      t.createTBody();
+      area.append(t);
+      return t;
+    }
+    let t = part(false);
+    for (const row of rows) {
+      t.tBodies[0].append(row);
+      if (fits(t)) continue;
+      row.remove();
+      if (!t.tBodies[0].rows.length) {
+        const empty = area.children.length === 1;
+        t.remove();
+        if (!empty) nextPage();
+        area.append(t);
+      } else {
+        nextPage();
+        t = part(true);
+      }
+      t.tBodies[0].append(row);
+      if (!fits(t)) shrink(t);
+    }
+    if (table.tFoot) t.append(table.tFoot);
+  }
+
+  function placeList(list) {
+    let number = list.start || 1;
+    let part = list.cloneNode(false);
+    const items = Array.from(list.children);
+    area.append(part);
+    for (const item of items) {
+      part.append(item);
+      if (!fits(item)) {
+        item.remove();
+        if (!part.children.length) part.remove();
+        if (area.firstChild) nextPage();
+        part = list.cloneNode(false);
+        if (part.tagName === "OL") part.start = number;
+        area.append(part);
+        part.append(item);
+        if (!fits(item)) shrink(part);
+      }
+      number++;
+    }
+  }
+
+  let scale = 1;
+  function resize() {
+    scale = Math.min(1,Math.max(.2,(document.documentElement.clientWidth-24)/794));
+    main.style.setProperty("--fit",scale);
+  }
+  function report() {
+    const frame = pages[0].getBoundingClientRect();
+    const index = Math.min(pages.length, Math.max(1,1+Math.floor((innerHeight*.38-frame.top)/(frame.height+20))));
+    if (index !== current) {
+      current = index;
+      send({type:"pages",page:index,count:pages.length});
+    }
+  }
+  function paginate() {
+    const input = Array.from(main.childNodes);
+    main.replaceChildren();
+    main.classList.add("paged");
+    nextPage();
+    for (let i=0;i<input.length;i++) {
+      let n = input[i];
+      if (n.nodeType === 3 && !n.textContent.trim()) continue;
+      if (n.nodeType !== 1) {
+        const p = document.createElement("p");
+        p.append(n); n = p;
+      }
+      if (n.matches("table")) placeTable(n);
+      else if (n.matches("ul,ol")) placeList(n);
+      else {
+        const next = input.slice(i+1,i+5).find(x=>x.nodeType===1);
+        let reserve = n.matches("h1,h2,h3,h4,h5,h6") && next ? 42 : 0;
+        if (next?.matches("p[align=center],.md2word-equation")) reserve = 62;
+        place(n,reserve);
+      }
+    }
+    for (const slot of pages) {
+      const label = document.createElement("span");
+      label.className = "pageNo";
+      label.dataset.text = slot.dataset.page + " / " + pages.length;
+      slot.firstChild.append(label);
+    }
+    window.mdPager = {
+      go(delta) {
+        const index = Math.min(pages.length,Math.max(1,current+delta));
+        window.scrollTo(0, pages[index-1].offsetTop-12);
+      }
+    };
+    resize();
+    report();
+    window.addEventListener("resize",()=>{resize();report();});
+    window.addEventListener("scroll",report,{passive:true});
+  }
+
+  // 将选区端点扩展到整个公式，移除页框、页码和重复表头。
+  function selection() {
+    const s = getSelection();
+    if (!s.rangeCount || s.isCollapsed || !main.contains(s.anchorNode)) return null;
+    const r = s.getRangeAt(0).cloneRange();
+    const element = n=>n.nodeType===1 ? n : n.parentElement;
+    const a=element(r.startContainer).closest("math"), b=element(r.endContainer).closest("math");
+    if (a) r.setStartBefore(a);
+    if (b) r.setEndAfter(b);
+    const wrap=document.createElement("div");
+    let frag=r.cloneContents();
+    for (let el=element(r.commonAncestorContainer); el && el!==main && !el.classList.contains("content"); el=el.parentElement) {
+      if (el.matches("p,li,ul,ol,em,strong,b,i,code,pre,blockquote,h1,h2,h3,h4,h5,h6")) {
+        const parent=el.cloneNode(false);
+        parent.append(frag);
+        frag=parent;
+      }
+    }
+    wrap.append(frag);
+    wrap.querySelectorAll(".pageNo,thead[data-repeat]").forEach(n=>n.remove());
+    wrap.querySelectorAll(".sheet,.paper,.content").forEach(n=>n.replaceWith(...n.childNodes));
+    return wrap.innerHTML;
+  }
+  function copy(html) {
+    if (html) send({type:"copy",html});
+  }
+  const menu = document.createElement("div");
+  menu.id="copyMenu";
+  menu.hidden=true;
+  document.body.append(menu);
+  const hide=()=>{menu.hidden=true;};
+  function option(text,fn) {
+    const button = document.createElement("button");
+    button.textContent=text;
+    button.onmousedown=e=>e.preventDefault();
+    button.onclick=()=>{hide();fn();};
+    menu.append(button);
+  }
+  document.addEventListener("contextmenu",e=>{
+    e.preventDefault();
+    const formula=e.target.closest("math");
+    const selected=selection();
+    menu.replaceChildren();
+    if(selected) option("复制",()=>copy(selected));
+    if(formula) {
+      option("复制公式",()=>copy(formula.outerHTML));
+      const tex=formula.querySelector("annotation");
+      if(tex) option("复制 LaTeX",()=>send({type:"text",text:tex.textContent}));
+    }
+    option("复制全部（含公式）",()=>copy(original.innerHTML));
+    option("全选",()=>getSelection().selectAllChildren(main));
+    menu.hidden=false;
+    menu.style.left=Math.max(2,Math.min(e.clientX,innerWidth-menu.offsetWidth-6))+"px";
+    menu.style.top=Math.max(2,Math.min(e.clientY,innerHeight-menu.offsetHeight-6))+"px";
+  });
+  document.addEventListener("mousedown",e=>{if(!menu.contains(e.target)) hide();});
+  document.addEventListener("keydown",e=>{if(e.key==="Escape") hide();});
+  window.addEventListener("blur",hide);
+  window.addEventListener("scroll",hide,{passive:true});
+  document.addEventListener("copy",e=>{
+    const selected=selection();
+    if(selected) {e.preventDefault();copy(selected);}
+  });
+  main.dataset.ready="1";
+  try { paginate(); }
+  catch (err) {
+    main.classList.remove("paged");
+    main.replaceChildren(...original.cloneNode(true).childNodes);
+    send({type:"error",message:String(err)});
+  }
+})();
+

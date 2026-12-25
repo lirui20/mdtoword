@@ -49,6 +49,7 @@ a = Analysis(
     datas=[
         ('logo/logo.ico', 'logo'),
         ('logo/logo.png', 'logo'),
+        ('pagination.js', '.'),
     ] + PANDOC_DATAS,
     hiddenimports=['wx.dataview'],
     hookspath=[],

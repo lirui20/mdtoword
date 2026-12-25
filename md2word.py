@@ -34,7 +34,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
@@ -43,7 +42,8 @@ import wx.dataview
 import wx.html
 import wx.html2
 
-from preview import HEADING_SIZES, clipboard_html, preview_page
+from preview import clipboard_html, preview_page
+from word_layout import apply_layout
 
 # --------------------------------------------------------------------------- #
 # 常量
@@ -787,156 +787,15 @@ def _normalize_equation_tables_html(html_doc):
     return table_re.sub(fix_table, html_doc)
 
 
-def _preview_docx_styles(raw):
-    """只调整 Pandoc 默认样式。用户指定的参考文档保持原样。"""
-    ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
-    ET.register_namespace("w", ns)
-    w = "{%s}" % ns
-    root = ET.fromstring(raw)
-    styles = {s.get(w + "styleId"): s for s in root.findall(w + "style")}
-
-    def child(node, tag, **attrs):
-        item = node.find(w + tag)
-        if item is None:
-            item = ET.SubElement(node, w + tag)
-        for key, value in attrs.items():
-            item.set(w + key, str(value))
-        return item
-
-    def font(style, latin, chinese, size, color, bold=False):
-        run = child(style, "rPr")
-        run.clear()
-        child(run, "rFonts", ascii=latin, hAnsi=latin, eastAsia=chinese)
-        if bold:
-            child(run, "b")
-        child(run, "color", val=color)
-        child(run, "sz", val=int(size * 2))
-
-    font(styles["Normal"], "Times New Roman", "宋体", 12, "202B38")
-    for name, after in (("BodyText", 160), ("Compact", 40)):
-        child(child(styles[name], "pPr"), "spacing", before=0, after=after,
-              line=420, lineRule="atLeast")
-    for level, size in enumerate(HEADING_SIZES, 1):
-        style = styles["Heading%d" % level]
-        child(child(style, "pPr"), "spacing", before=240, after=120)
-        font(style, "Microsoft YaHei", "微软雅黑", size, "233D57", bold=True)
-    table = styles["Table"]
-    header = table.find(w + "tblStylePr[@" + w + "type='firstRow']")
-    if header is not None:
-        header[:] = []
-        child(child(header, "rPr"), "b")
-    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
-
-
 def _normalize_equation_tables_docx(path, preview_styles=False):
-    """强制编号公式表在 Word/WPS 中按正文宽度精确对齐。
-
-    Pandoc 会生成正确的三列比例，但参考文档中的 Table 样式仍可能注入表格
-    缩进、单元格边距或顶部对齐。本函数只修改“中间含 OMML、右侧为编号”的
-    单行三列表格。直接导出且没有模板时，同时套用预览的文字样式和普通表格边框。
-    """
+    """直接导出和批量转换共用默认排版，指定模板时只处理编号公式。"""
     with zipfile.ZipFile(path, "r") as zin:
         infos = zin.infolist()
         files = {info.filename: zin.read(info.filename) for info in infos}
 
-    name = "word/document.xml"
-    raw = files.get(name)
-    if not raw:
-        return 0
-    xml = raw.decode("utf-8")
-    changed = 0
-    if preview_styles:
-        files["word/styles.xml"] = _preview_docx_styles(files["word/styles.xml"])
-        borders = "<w:tblBorders>" + "".join(
-            '<w:%s w:val="single" w:sz="6" w:color="B8C3CF" />' % edge
-            for edge in ("top", "left", "bottom", "right", "insideH", "insideV")
-        ) + "</w:tblBorders>"
-        # 先给普通表格加边框，编号公式表由下方的 clean_tblpr 移除边框。
-        xml = xml.replace("<w:tblLook ", borders + "<w:tblLook ")
-
-    def force_ppr(cell, align):
-        def update(match):
-            ppr = match.group(0)
-            ppr = re.sub(r'<w:jc\b[^>]*/>', "", ppr)
-            ppr = re.sub(r'<w:ind\b[^>]*/>', "", ppr)
-            ppr = re.sub(r'<w:spacing\b[^>]*/>', "", ppr)
-            forced = ('<w:jc w:val="%s" />'
-                      '<w:ind w:left="0" w:right="0" w:firstLine="0" />'
-                      '<w:spacing w:before="0" w:after="0" />') % align
-            return ppr.replace("<w:pPr>", "<w:pPr>" + forced, 1)
-
-        if re.search(r'<w:pPr\s*/>', cell):
-            forced = ('<w:pPr><w:jc w:val="%s" />'
-                      '<w:ind w:left="0" w:right="0" w:firstLine="0" />'
-                      '<w:spacing w:before="0" w:after="0" /></w:pPr>') % align
-            return re.sub(r'<w:pPr\s*/>', forced, cell, count=1)
-        if "<w:pPr>" in cell:
-            return re.sub(r'<w:pPr>.*?</w:pPr>', update, cell,
-                          count=1, flags=re.S)
-        return cell.replace("<w:p>",
-                            '<w:p><w:pPr><w:jc w:val="%s" />'
-                            '<w:ind w:left="0" w:right="0" w:firstLine="0" />'
-                            '<w:spacing w:before="0" w:after="0" />'
-                            '</w:pPr>' % align, 1)
-
-    def force_cell(cell, width, align):
-        props = ('<w:tcW w:w="%d" w:type="pct" />'
-                 '<w:vAlign w:val="center" />') % width
-        if re.search(r'<w:tcPr\s*/>', cell):
-            cell = re.sub(r'<w:tcPr\s*/>', '<w:tcPr>' + props + '</w:tcPr>',
-                          cell, count=1)
-        elif "<w:tcPr>" in cell:
-            cell = re.sub(r'<w:tcW\b[^>]*/>|<w:vAlign\b[^>]*/>', "", cell)
-            cell = cell.replace("<w:tcPr>", "<w:tcPr>" + props, 1)
-        else:
-            cell = cell.replace("<w:tc>", "<w:tc><w:tcPr>" + props + "</w:tcPr>", 1)
-        return force_ppr(cell, align)
-
-    def fix_table(match):
-        nonlocal changed
-        table = match.group(0)
-        cells = re.findall(r'<w:tc>.*?</w:tc>', table, flags=re.S)
-        if (len(cells) != 3 or "<m:oMath" not in cells[1] or
-                not re.search(r'<w:t[^>]*>\s*\([^<]+\)\s*</w:t>', cells[2])):
-            return table
-
-        tbl_props = (
-            '<w:tblW w:w="5000" w:type="pct" />'
-            '<w:jc w:val="center" />'
-            '<w:tblInd w:w="0" w:type="dxa" />'
-            '<w:tblLayout w:type="fixed" />'
-            '<w:tblCellMar>'
-            '<w:top w:w="0" w:type="dxa" />'
-            '<w:left w:w="0" w:type="dxa" />'
-            '<w:bottom w:w="0" w:type="dxa" />'
-            '<w:right w:w="0" w:type="dxa" />'
-            '</w:tblCellMar>')
-        def clean_tblpr(tblpr_match):
-            inner = tblpr_match.group(0)[9:-10]
-            for prop in ("tblW", "jc", "tblInd", "tblLayout", "tblCellMar", "tblBorders"):
-                inner = re.sub(
-                    r'<w:%s\b[^>]*/>|<w:%s\b[^>]*>.*?</w:%s>' %
-                    (prop, prop, prop), "", inner, flags=re.S)
-            return '<w:tblPr>' + tbl_props + inner + '</w:tblPr>'
-
-        table = re.sub(r'<w:tblPr>.*?</w:tblPr>', clean_tblpr,
-                       table, count=1, flags=re.S)
-
-        old_cells = re.findall(r'<w:tc>.*?</w:tc>', table, flags=re.S)
-        new_cells = [
-            force_cell(old_cells[0], 400, "left"),
-            force_cell(old_cells[1], 4200, "center"),
-            force_cell(old_cells[2], 400, "right"),
-        ]
-        for old, new in zip(old_cells, new_cells):
-            table = table.replace(old, new, 1)
-        changed += 1
-        return table
-
-    xml = re.sub(r'<w:tbl>.*?</w:tbl>', fix_table, xml, flags=re.S)
+    changed = apply_layout(files, preview_styles)
     if not changed and not preview_styles:
         return 0
-    files[name] = xml.encode("utf-8")
 
     tmp = path + ".layout.tmp"
     try:
@@ -959,7 +818,7 @@ def _suggest_docx_name(markdown):
     return title + ".docx"
 
 
-def _export_docx(dst, *, source=None, markdown=None, pandoc=None, opts=()):
+def _export_docx(dst, *, source=None, markdown=None, pandoc=None, opts=(), render=None):
     """先在目标目录旁写好完整文档。转换失败或文件被占用时保留原文件。"""
     dst = Path(dst)
     with tempfile.TemporaryDirectory(dir=dst.parent, prefix=".md2word_") as temp:
@@ -980,6 +839,8 @@ def _export_docx(dst, *, source=None, markdown=None, pandoc=None, opts=()):
             custom = any(arg.split("=", 1)[0] == "--reference-doc" for arg in opts)
             _normalize_equation_tables_docx(str(output), preview_styles=not custom)
         os.replace(output, dst)
+        if not source and render:
+            return render(str(src))
 
 
 # --------------------------------------------------------------------------- #
@@ -1379,13 +1240,7 @@ class MainFrame(wx.Frame):
         if request is not self._preview_request:
             self._start_file_preview()
             return
-        if request[1] is None:
-            self._preview_request = None
-            if error:
-                self.preview.status.SetLabel("已导出，预览加载失败")
-            else:
-                self.preview.display(page, "已导出 · " + os.path.basename(request[0]))
-        elif error:
+        if error:
             self.log("预览失败：%s" % error, T.ERR)
             self.preview.display("", "预览失败，请查看转换日志")
         else:
@@ -1798,20 +1653,31 @@ class MainFrame(wx.Frame):
                 return
         self._set_busy(True)
         self.preview.btn_export.SetLabel("导出中…")
+        refresh = from_input and self._preview_input != markdown
         threading.Thread(target=self._export_worker,
-                         args=(dst, source, markdown, opts, from_input), daemon=True).start()
+                         args=(dst, source, markdown, opts, from_input, refresh, self.preview.basic),
+                         daemon=True).start()
 
-    def _export_worker(self, dst, source, markdown, opts, from_input):
-        error = None
+    def _export_worker(self, dst, source, markdown, opts, from_input, refresh, basic):
+        def render(src):
+            # 复用原始 Markdown，避免回读 DOCX 时给列表续段添加额外的项目符号。
+            try:
+                return preview_page(self._run_pandoc_html(src, opts), basic)
+            except Exception as ex:
+                self.log("文档已导出，预览失败：%s" % ex, T.ERR)
+                return ""
+
+        error = page = None
         try:
-            _export_docx(dst, source=source, markdown=markdown, pandoc=self.pandoc, opts=opts)
+            page = _export_docx(dst, source=source, markdown=markdown, pandoc=self.pandoc,
+                                opts=opts, render=render if refresh else None)
         except PermissionError:
             error = "文件可能正在使用，或没有写入权限。请关闭占用文件的程序或选择其他位置。"
         except Exception as ex:
             error = str(ex)
-        wx.CallAfter(self._export_done, dst, markdown, from_input, error)
+        wx.CallAfter(self._export_done, dst, markdown, from_input, page, error)
 
-    def _export_done(self, dst, markdown, from_input, error):
+    def _export_done(self, dst, markdown, from_input, page, error):
         if not self:
             return
         self.preview.btn_export.SetLabel("导出 Word")
@@ -1826,12 +1692,9 @@ class MainFrame(wx.Frame):
         if from_input and self.txt_md.GetValue() != markdown:
             status.SetLabel("已导出，后续修改尚未保存")
             return
-        if from_input and self._preview_input != markdown:
-            self._preview_input = markdown
-            self._preview_request = (str(dst), None)
-            self.preview.display("", "已导出，正在读取 Word 文档…")
-            if not self._preview_running:
-                self._start_file_preview()
+        if page is not None:
+            self._preview_input = markdown if page else None
+            self.preview.display(page, "已导出 · " + dst.name if page else "已导出，预览加载失败")
         else:
             status.SetLabel("已导出 · " + dst.name)
 
@@ -2003,7 +1866,8 @@ class MainFrame(wx.Frame):
 
             if proc.returncode == 0 and os.path.isfile(dst):
                 try:
-                    _normalize_equation_tables_docx(dst)
+                    custom = any(arg.split("=", 1)[0] == "--reference-doc" for arg in job["cmd"])
+                    _normalize_equation_tables_docx(dst, preview_styles=not custom)
                 except Exception as ex:
                     fail += 1
                     wx.CallAfter(self._set_status, idx, "失败", T.ERR)

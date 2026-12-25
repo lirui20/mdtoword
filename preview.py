@@ -92,6 +92,8 @@ class _PreviewParser(HTMLParser):
             style = _TEXT + _LINE + "margin:0 0 2pt;"
         if tag == "p" and attr.get("class") == "md2word-display":
             style = _TEXT + "text-align:center;margin:8pt 0;line-height:normal;"
+            if self.list_level and not self.tables:
+                style += "margin-left:-%dpt;" % (36 * self.list_level)
             self.parts.append(' align="center"')
         if self.tables and self.tables[-1]:
             if tag == "td":
@@ -145,6 +147,26 @@ main {margin:16px auto; width:calc(100% - 32px); max-width:794px;
       min-height:calc(100vh - 32px); padding:clamp(24px,7vw,68px) clamp(20px,calc(50% - 294px),120px);
       background:white; border:1px solid #dce1e6; box-shadow:0 2px 5px #23364a0a}
 main > :first-child {margin-top:0 !important}
+main.paged {--fit:1; width:auto; max-width:none; margin:0; padding:12px 0;
+            background:none; border:none; box-shadow:none}
+.sheet {width:calc(210mm * var(--fit)); height:calc(297mm * var(--fit));
+        margin:0 auto 20px; position:relative; overflow:hidden;
+        outline:1px solid #d5dce2; box-shadow:0 2px 7px #172e4614}
+.paper {position:relative; width:210mm; height:297mm; padding:72pt 90pt;
+        background:white; transform:scale(var(--fit)); transform-origin:top left}
+.content {height:100%; display:flow-root}
+.content > :first-child {margin-top:0 !important}
+.content math[display=block] {max-width:100%; overflow-x:auto}
+.pageNo {position:absolute; right:90pt; bottom:28pt; user-select:none;
+         color:#778494; font:10pt "Segoe UI",sans-serif; font-variant-numeric:tabular-nums}
+.pageNo::after {content:attr(data-text)}
+thead[data-repeat] {user-select:none}
+#copyMenu {position:fixed; z-index:20; padding:5px; background:#fff; border-radius:7px;
+           border:1px solid #d1d8df; box-shadow:0 5px 20px #172e4629; user-select:none}
+#copyMenu button {background:none; display:block; border:0; color:#243747;
+                  text-align:left; padding:7px 14px; min-width:168px; width:100%;
+                  border-radius:4px; font:14px "Microsoft YaHei UI",sans-serif}
+#copyMenu button:hover, #copyMenu button:focus {background:#e6eef5}
 math {font-family:"Cambria Math",math}
 math[display=block] {margin:0}
 /* DOCX 回读后 Pandoc 会丢掉编号公式表的 class。 */
@@ -162,6 +184,10 @@ aside strong {font-size:17px; color:#324e68}
 
 
 def _formatted_body(source, clipboard=False):
+    # Word 默认居中单独占一格的公式。保留 Markdown 显式对齐和混排文本。
+    source = re.sub(
+        r'<td(?![^>]*\b(?:align|style)=)([^>]*)>(?=\s*<math\b(?:(?!</math>).)*</math>\s*</td>)',
+        r'<td\1 style="text-align:center">', source, flags=re.I | re.S)
     # Pandoc 已把独立公式拆成段落；明确写入对齐方式，避免 Word 按行内处理。
     source = re.sub(r'<p>\s*(?=<math\b[^>]*\bdisplay="block")',
                     '<p class="md2word-display">', source, flags=re.I)

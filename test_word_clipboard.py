@@ -43,6 +43,24 @@ class ExportTests(unittest.TestCase):
             self.assertFalse(table.findall(".//{*}shd"))
             self.assertIsNone(equation.find(".//{*}tblBorders"))
             self.assertIn("(1)", "".join(equation.itertext()))
+            w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+            section = doc.find(".//{*}sectPr")
+            margins = section.find(w + "pgMar")
+            width = int(section.find(w + "pgSz").get(w + "w")) - sum(
+                int(margins.get(w + edge)) for edge in ("left", "right"))
+            self.assertEqual(width, 8306)
+            for tbl in (table, equation):
+                grid = [int(c.get(w + "w")) for c in tbl.findall(".//{*}gridCol")]
+                self.assertEqual(sum(grid), width)
+                self.assertEqual(tbl.find(".//{*}tblLayout").get(w + "type"), "fixed")
+                for row in tbl.findall(w + "tr"):
+                    self.assertEqual([int(c.get(w + "w")) for c in row.findall(".//{*}tcW")], grid)
+            self.assertEqual(grid[0], grid[-1])
+            self.assertEqual([j.get(w + "val") for j in equation.findall(".//{*}pPr/" + w + "jc")],
+                             ["left", "center", "right"])
+            for c in table.find(w + "tr").findall(w + "tc"):
+                self.assertEqual(c.find(".//{*}jc").get(w + "val"), "center")
+                self.assertIsNotNone(c.find(".//{*}b"))
             copy = folder / "副本.docx"
             app._export_docx(copy, source=dst)
             original = dst.read_bytes()
@@ -55,6 +73,17 @@ class ExportTests(unittest.TestCase):
 
 
 class ClipboardTests(unittest.TestCase):
+    def test_math_in_table_and_list(self):
+        math = '<math display="inline"><mi>i</mi></math>'
+        html = ('<table><tr><td>' + math + '</td><td>传动比 ' + math +
+                '</td><td style="text-align:right">' + math + '</td></tr></table>'
+                '<ul><li>传动比<p><math display="block"><mi>i</mi></math></p></li></ul>')
+        for render in (preview_page, clipboard_html):
+            output = render(html)
+            self.assertEqual(output.count('<td align="center"'), 1)
+            self.assertIn('<td align="right"', output)
+            self.assertIn('margin-left:-36pt;', output)
+
     def test_remove_rules_only(self):
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)
