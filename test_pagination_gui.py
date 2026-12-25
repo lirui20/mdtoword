@@ -2,6 +2,8 @@
 import json
 import re
 import sys
+import threading
+import time
 import tempfile
 import traceback
 from pathlib import Path
@@ -116,8 +118,10 @@ def run():
         assert copies[-1][0].count('<math ')==2 and copies[-1][1].count('试验编号')==1
         print('copy checks passed',flush=True)
         real = m._word_pdf
+        pause = threading.Event()
         def render(docx,pdf):
             renders.append(docx.read_bytes())
+            pause.wait(8)
             if '--word' in sys.argv:
                 real(docx,pdf)
             else:
@@ -128,8 +132,24 @@ def run():
                         stub.new_page(width=595, height=842).insert_text((60,60),f"A4 test {n}")
                     stub.save(pdf)
         m._word_pdf=render
+        start=time.monotonic()
         card.btn_word._emit()
-        yield from wait(lambda:not f.busy)
+        print("Word click ms",round(1000*(time.monotonic()-start),1),flush=True)
+        assert not f.busy and card.btn_export.IsEnabled() and f.btn_md_convert.IsEnabled()
+        yield from wait(lambda:len(renders)==1)
+        card.next._emit()
+        yield from wait(lambda:'第 2 ' in card.note.Label)
+        card.btn_export._emit()
+        yield from wait(lambda:not f.busy and dst.exists())
+        assert card.btn_word.IsEnabled() and f._word_task
+        card.btn_word._emit()
+        assert not f._word_task and not f._word_cache
+        pause.set()
+        yield 300
+        assert not f._word_cache and card.book.GetSelection()==0
+        renders.clear()
+        card.btn_word._emit()
+        yield from wait(lambda:f._word_task is None)
         yield 1800
         print('pdf',card.book.GetSelection(),card.pdf.GetCurrentURL() if card.pdf else '',card.status.Label,messages,flush=True)
         assert card.book.GetSelection()==1 and card.pdf.GetCurrentURL().startswith('file:')
@@ -150,9 +170,9 @@ def run():
         def fail(*a): raise RuntimeError("Word test failure")
         m._word_pdf=fail
         card.btn_word._emit()
-        yield from wait(lambda:not f.busy)
+        yield from wait(lambda:f._word_task is None)
         assert not f._word_cache and card.book.GetSelection()==0 and card.btn_export.IsEnabled()
-        assert len(messages)==1 and 'Word test failure' in messages[0][0], messages
+        assert not messages and 'Word test failure' in card.status.GetToolTipText(), messages
         messages.clear()
         m._word_pdf=render
         card.btn_word._emit()

@@ -2071,9 +2071,12 @@ class MainFrame(wx.Frame):
         """预览、复制及导出都去掉分隔线，公式处理由用户选项控制。"""
         math_enabled = self.chk_math.GetValue()
         name = "md2word_layout_math.lua" if math_enabled else "md2word_layout.lua"
-        path = os.path.join(tempfile.gettempdir(), name)
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(LUA_EQNO if math_enabled else LUA_NO_RULES)
+        if not hasattr(self, "_filter_dir"):
+            self._filter_dir = tempfile.TemporaryDirectory(prefix="md2word_lua_", ignore_cleanup_errors=True)
+        path = os.path.join(self._filter_dir.name, name)
+        if not os.path.isfile(path):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(LUA_EQNO if math_enabled else LUA_NO_RULES)
         return path
 
     def _resolve_from_format(self):
@@ -2235,9 +2238,55 @@ class MainFrame(wx.Frame):
 # --------------------------------------------------------------------------- #
 def main():
     app = wx.App(False)
+    failure = None
+    try:
+        prepare_webview(resource_path(""))
+    except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, subprocess.SubprocessError) as ex:
+        failure = str(ex)
     frame = MainFrame()
+    if failure:
+        frame.log("内置 WebView2 不可用：" + failure, COL_STATUS_ERR)
     frame.Show()
     app.MainLoop()
+
+
+def _self_test_webview():
+    """独立验收 EXE 的运行时、脚本、数学排版和跨页表格，不接触系统剪贴板。"""
+    app = wx.App(False)
+    try:
+        if not prepare_webview(resource_path(""), force=True):
+            return 10
+    except Exception:
+        return 11
+    frame = MainFrame()
+    if frame.preview.basic:
+        frame.Destroy()
+        return 12
+    frame.SetPosition((-5000, -5000))
+    frame.ShowWithoutActivating()
+    result = [13]
+    source = ('<p><math display="block"><mfrac><mi>a</mi><mi>b</mi></mfrac></math></p>'
+              '<table><thead><tr><th>数据</th></tr></thead><tbody>' +
+              '<tr><td>示例</td></tr>' * 96 + '</tbody></table>')
+
+    def check():
+        if not frame:
+            return
+        ok, value = frame.preview.view.RunScript(
+            "!!window.mdPager && document.querySelectorAll('.sheet').length >= 3 && "
+            "document.querySelectorAll('tbody tr').length === 96 && "
+            "!!document.querySelector('mfrac') && !!document.querySelector('#copyMenu')")
+        if ok and value == "true" and "第" in frame.preview.note.Label:
+            result[0] = 0
+            frame.Destroy()
+        else:
+            wx.CallLater(250, check)
+
+    wx.CallLater(700, frame.preview.display, preview_page(source), "验收")
+    wx.CallLater(1400, check)
+    wx.CallLater(20000, app.ExitMainLoop)
+    app.MainLoop()
+    return result[0]
 
 
 def _self_test_pandoc():
@@ -2272,6 +2321,8 @@ def _self_test_pandoc():
 
 
 if __name__ == "__main__":
+    if "--self-test-webview" in sys.argv:
+        sys.exit(_self_test_webview())
     if "--self-test-pandoc" in sys.argv:
         sys.exit(_self_test_pandoc())
     main()
