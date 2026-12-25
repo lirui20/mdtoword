@@ -7,12 +7,14 @@
 
 import os
 import shutil
+from importlib.util import find_spec
 
 
 PANDOC_EXE = shutil.which('pandoc')
 if not PANDOC_EXE:
     raise SystemExit('打包失败：未找到 pandoc，无法生成免安装版本。')
 PANDOC_DIR = os.path.dirname(PANDOC_EXE)
+WX_DIR = os.path.dirname(find_spec("wx").origin)
 
 PANDOC_DATAS = []
 for filename in ('COPYING.rtf', 'COPYRIGHT.txt'):
@@ -42,7 +44,8 @@ EXCLUDES = [
 a = Analysis(
     ['md2word.py'],
     pathex=[],
-    binaries=[(PANDOC_EXE, 'pandoc')],
+    binaries=[(PANDOC_EXE, 'pandoc'),
+              (os.path.join(WX_DIR, 'WebView2Loader.dll'), 'wx')],
     datas=[
         ('logo/logo.ico', 'logo'),
         ('logo/logo.png', 'logo'),

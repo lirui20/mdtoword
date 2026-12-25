@@ -35,9 +35,14 @@ import sys
 import tempfile
 import threading
 import zipfile
+from pathlib import Path
 
 import wx
 import wx.dataview
+import wx.html
+import wx.html2
+
+from preview import preview_page
 
 # --------------------------------------------------------------------------- #
 # 常量
@@ -261,6 +266,10 @@ class FlatButton(wx.Control):
 
     def GetLabel(self):
         return self._label
+
+    def SetPrimary(self, primary):
+        self._kind = "primary" if primary else "secondary"
+        self._repaint()
 
     def Enable(self, enable=True):
         result = super().Enable(enable)
@@ -781,6 +790,84 @@ def _normalize_equation_tables_docx(path):
 # --------------------------------------------------------------------------- #
 # 主窗口
 # --------------------------------------------------------------------------- #
+class PreviewCard(Card):
+    """只展示转换结果，WebView2 不可用时仍可查看基础排版。"""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        layout = wx.BoxSizer(wx.VERTICAL)
+        bar = wx.BoxSizer(wx.HORIZONTAL)
+        self.status = wx.StaticText(self, label="转换结果", style=wx.ST_NO_AUTORESIZE)
+        self.status.SetFont(ui_font(9.5, bold=True))
+        self.status.SetForegroundColour(T.ACCENT)
+        bar.Add(self.status, 1, wx.ALIGN_CENTER_VERTICAL)
+        self.files = wx.Choice(self)
+        self.files.SetFont(ui_font(9))
+        self.files.SetMinSize((160, -1))
+        self.files.Hide()
+        bar.Add(self.files, 1, wx.ALIGN_CENTER_VERTICAL)
+        layout.Add(bar, 0, wx.EXPAND | wx.ALL, T.PAD)
+
+        self.view = None
+        self._large_page = None
+        edge = wx.html2.WebViewBackendEdge
+        if wx.html2.WebView.IsBackendAvailable(edge):
+            # 免安装版所在目录可能不可写，WebView2 缓存放到用户目录。
+            os.environ.setdefault("WEBVIEW2_USER_DATA_FOLDER", os.path.join(
+                os.environ.get("LOCALAPPDATA") or tempfile.gettempdir(), "md2word", "WebView2"))
+            try:
+                self.view = wx.html2.WebView.New(self, backend=edge)
+            except (RuntimeError, wx.wxAssertionError):
+                pass
+        self.basic = self.view is None
+        if self.basic:
+            self.view = wx.html.HtmlWindow(self, style=wx.html.HW_SCROLLBAR_AUTO)
+            self.view.SetStandardFonts(11)
+        else:
+            self.view.EnableContextMenu(False)
+            self.view.Bind(wx.html2.EVT_WEBVIEW_NEWWINDOW, lambda event: event.Veto())
+            self.view.Bind(wx.html2.EVT_WEBVIEW_NAVIGATING, self._on_navigate)
+        layout.Add(self.view, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, T.PAD)
+        note = "字体和分页以 Word / WPS 为准。"
+        if self.basic:
+            note = "基础预览 · 公式以 TeX 显示。 " + note
+        footer = wx.StaticText(self, label=note)
+        footer.SetFont(ui_font(9))
+        footer.SetForegroundColour(T.TEXT_MUTED)
+        layout.Add(footer, 0, wx.ALL, T.PAD)
+        self.SetSizer(layout)
+        self.reset()
+
+    def _on_navigate(self, event):
+        url = event.GetURL()
+        if (url == "about:blank" or url.startswith("data:text/html") or
+                (self._large_page and url == self._large_page.as_uri())):
+            event.Skip()
+        else:
+            event.Veto()
+
+    def display(self, page, status):
+        self.status.SetLabel(status)
+        if self.basic:
+            self.view.SetPage(page)
+            self.view.Scroll(0, 0)
+        elif len(page.encode("utf-8")) < 1_900_000:
+            self.view.SetPage(page, "")
+        else:
+            # WebView2 的 NavigateToString 有长度上限。
+            if self._large_page is None:
+                self._temp = tempfile.TemporaryDirectory(prefix="md2word_preview_")
+                self._large_page = Path(self._temp.name) / "preview.html"
+            self._large_page.write_text(page, encoding="utf-8")
+            self.view.LoadURL(self._large_page.as_uri())
+
+    def reset(self):
+        self.files.Clear()
+        self.files.Hide()
+        self.Layout()
+        self.display(preview_page(None, self.basic), "转换结果")
+
+
 class MainFrame(wx.Frame):
     def __init__(self):
         super().__init__(None, title=APP_TITLE, size=(1280, 820))
@@ -790,6 +877,9 @@ class MainFrame(wx.Frame):
         self.busy = False
         self.last_outputs = []   # 本次成功生成的 .docx 路径
         self._dst_by_src = {}    # 源文件 -> 输出文件
+        self._preview_request = None
+        self._preview_running = False
+        self._preview_input = None
 
         self._apply_icon()
         self._build_ui()
@@ -834,7 +924,7 @@ class MainFrame(wx.Frame):
         lc.Add(self._title(left_card, "Markdown 输入"), 0)
         hint = self._muted(
             left_card,
-            "粘贴内容后点击下方按钮，结果将复制为可直接粘贴的富文本（含 Word 原生公式）")
+            "转换后在右侧预览，可直接粘贴到 Word / WPS。")
         hint.Wrap(420)
         lc.Add(hint, 0, wx.TOP, 4)
 
@@ -858,11 +948,23 @@ class MainFrame(wx.Frame):
         left_card.SetSizer(wrap)
         outer.Add(left_card, 3, wx.EXPAND | wx.TOP | wx.BOTTOM | wx.LEFT, 12)
 
-        # ==================== 右栏：文件批量转换 ====================
+        # ==================== 右栏：格式预览 / 文件批量转换 ====================
+        column = wx.BoxSizer(wx.VERTICAL)
+        tabs = wx.BoxSizer(wx.HORIZONTAL)
+        self.btn_preview = FlatButton(panel, "格式预览", kind="primary")
+        self.btn_batch = FlatButton(panel, "批量转换与设置")
+        tabs.Add(self.btn_preview, 0, wx.RIGHT, 8)
+        tabs.Add(self.btn_batch)
+        column.Add(tabs, 0, wx.EXPAND | wx.BOTTOM, 10)
+        self.pages = wx.Simplebook(panel)
+        self.preview = PreviewCard(self.pages)
+        self.pages.AddPage(self.preview, "格式预览")
+        batch = wx.Panel(self.pages)
+        batch.SetBackgroundColour(T.BG)
         right = wx.BoxSizer(wx.VERTICAL)
 
         # --- 待转换文件 ---
-        files_card = Card(panel)
+        files_card = Card(batch)
         fc = wx.BoxSizer(wx.VERTICAL)
         fc.Add(self._title(files_card, "待转换文件"), 0)
 
@@ -900,7 +1002,7 @@ class MainFrame(wx.Frame):
         right.Add(files_card, 1, wx.EXPAND)
 
         # --- 转换选项 ---
-        opt_card = Card(panel)
+        opt_card = Card(batch)
         oc = wx.BoxSizer(wx.VERTICAL)
         oc.Add(self._title(opt_card, "转换选项"), 0)
 
@@ -958,7 +1060,7 @@ class MainFrame(wx.Frame):
         right.Add(opt_card, 0, wx.EXPAND | wx.TOP, 12)
 
         # --- 转换动作与日志 ---
-        run_card = Card(panel)
+        run_card = Card(batch)
         rc = wx.BoxSizer(wx.VERTICAL)
 
         actions = wx.BoxSizer(wx.HORIZONTAL)
@@ -976,7 +1078,7 @@ class MainFrame(wx.Frame):
 
         self._log_field = TextField(run_card, multiline=True, readonly=True, mono=True)
         self.log_ctrl = self._log_field.text
-        self._log_field.SetMinSize((-1, 126))
+        self._log_field.SetMinSize((-1, 84))
         rc.Add(self._log_field, 0, wx.EXPAND | wx.TOP, 12)
 
         wrap = wx.BoxSizer(wx.VERTICAL)
@@ -984,10 +1086,17 @@ class MainFrame(wx.Frame):
         run_card.SetSizer(wrap)
         right.Add(run_card, 0, wx.EXPAND | wx.TOP, 12)
 
-        outer.Add(right, 5, wx.EXPAND | wx.ALL, 12)
+        batch.SetSizer(right)
+        self.pages.AddPage(batch, "批量转换与设置")
+        column.Add(self.pages, 1, wx.EXPAND)
+        outer.Add(column, 5, wx.EXPAND | wx.ALL, 12)
         panel.SetSizer(outer)
 
         # --- 事件绑定 ---
+        self.btn_preview.Bind(wx.EVT_BUTTON, lambda evt: self._show_page(0))
+        self.btn_batch.Bind(wx.EVT_BUTTON, lambda evt: self._show_page(1))
+        self.preview.files.Bind(wx.EVT_CHOICE, self._preview_selected_file)
+        self.txt_md.Bind(wx.EVT_TEXT, self._input_changed)
         self.btn_add_files.Bind(wx.EVT_BUTTON, self.on_add_files)
         self.btn_add_dir.Bind(wx.EVT_BUTTON, self.on_add_dir)
         self.btn_remove.Bind(wx.EVT_BUTTON, self.on_remove)
@@ -1004,6 +1113,63 @@ class MainFrame(wx.Frame):
         self.Bind(wx.EVT_CLOSE, self.on_close)
 
     # ------------------------------------------------------------ 视图辅助 --
+    def _show_page(self, index):
+        self.pages.ChangeSelection(index)
+        self.btn_preview.SetPrimary(index == 0)
+        self.btn_batch.SetPrimary(index == 1)
+
+    def _input_changed(self, evt):
+        evt.Skip()
+        if self._preview_input is not None:
+            if self.txt_md.IsEmpty():
+                self._preview_input = None
+                self.preview.reset()
+            else:
+                self.preview.status.SetLabel("输入已修改，请重新转换")
+
+    def _preview_selected_file(self, _evt=None):
+        index = self.preview.files.GetSelection()
+        if index == wx.NOT_FOUND:
+            return
+        self._preview_input = None
+        self._preview_request = (self.last_outputs[index], index)
+        self.preview.display("", "正在读取 Word 文档…")
+        if not self._preview_running:
+            self._start_file_preview()
+
+    def _start_file_preview(self):
+        # 快速切换时只保留最后一次请求，同时最多运行一个预览进程。
+        self._preview_running = True
+        threading.Thread(target=self._read_preview,
+                         args=(self._preview_request, self.preview.basic), daemon=True).start()
+
+    def _read_preview(self, request, basic):
+        try:
+            proc = subprocess.run(
+                [self.pandoc, request[0], "-f", "docx", "-t", "html", "--mathml"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=45)
+            if proc.returncode:
+                raise RuntimeError(proc.stderr.strip() or "无法读取文档")
+            page = preview_page(proc.stdout, basic)
+            wx.CallAfter(self._file_preview_done, request, page, None)
+        except Exception as ex:
+            wx.CallAfter(self._file_preview_done, request, "", str(ex))
+
+    def _file_preview_done(self, request, page, error):
+        self._preview_running = False
+        if not self or self._preview_request is None:
+            return
+        if request is not self._preview_request:
+            self._start_file_preview()
+            return
+        if error:
+            self.log("预览失败：%s" % error, T.ERR)
+            self.preview.display("", "预览失败，请查看转换日志")
+        else:
+            self.preview.display(page, "Word 文档   %d / %d" %
+                                 (request[1] + 1, len(self.last_outputs)))
+
     @staticmethod
     def _title(parent, text):
         st = wx.StaticText(parent, label=text)
@@ -1040,6 +1206,8 @@ class MainFrame(wx.Frame):
     # ------------------------------------------------------------- 工具方法 --
     def log(self, msg, colour=None):
         def _do():
+            if not self:
+                return
             self.log_ctrl.SetDefaultStyle(
                 wx.TextAttr(colour) if colour else wx.TextAttr())
             self.log_ctrl.AppendText(msg + "\n")
@@ -1122,6 +1290,9 @@ class MainFrame(wx.Frame):
         del self.entries[idx]
 
     def on_clear(self, _evt):
+        if self.preview.files.GetCount():
+            self._preview_request = None
+            self.preview.reset()
         self.list.DeleteAllItems()
         self.entries.clear()
         self.last_outputs = []
@@ -1211,31 +1382,38 @@ class MainFrame(wx.Frame):
 
     def _start_rich_copy(self, sources, cleanup_dir=None, button=None):
         opts = self._common_pandoc_opts()
+        self._copy_input = self.txt_md.GetValue() if button is self.btn_md_convert else None
         self._copy_button = button
         self._copy_label = button.GetLabel() if button is not None else None
         self._set_busy(True)
         if button is not None:
             button.SetLabel("转换中…")
         threading.Thread(target=self._copy_worker,
-                         args=(sources, opts, cleanup_dir), daemon=True).start()
+                         args=(sources, opts, cleanup_dir, self.preview.basic), daemon=True).start()
 
-    def _copy_worker(self, sources, opts, cleanup_dir):
-        docs, err = [], None
+    def _copy_worker(self, sources, opts, cleanup_dir, basic):
+        docs = []
         try:
             for src in sources:
                 docs.append(self._run_pandoc_html(src, opts))
+            merged = _merge_html_docs(docs)
+            plain = _html_to_text(merged)
         except Exception as ex:
-            err = str(ex)
+            wx.CallAfter(self._copy_done, None, str(ex))
+            return
         finally:
             if cleanup_dir:
                 shutil.rmtree(cleanup_dir, ignore_errors=True)
-        if err:
-            wx.CallAfter(self._copy_done, None, err)
-            return
-        merged = _merge_html_docs(docs)
-        wx.CallAfter(self._copy_done, (merged, _html_to_text(merged)), None)
+        try:
+            page = preview_page(merged, basic)
+        except Exception as ex:
+            self.log("预览失败：%s" % ex, T.ERR)
+            page = None
+        wx.CallAfter(self._copy_done, (merged, plain, page), None)
 
     def _copy_done(self, payload, err):
+        if not self:
+            return
         self._set_busy(False)
         btn = getattr(self, "_copy_button", None)
         if btn is not None and getattr(self, "_copy_label", None):
@@ -1244,11 +1422,22 @@ class MainFrame(wx.Frame):
             self.log("✗ 生成可粘贴内容失败：%s" % err, COL_STATUS_ERR)
             wx.MessageBox("生成失败：\n%s" % err, "错误", wx.OK | wx.ICON_ERROR)
             return
-        html_doc, plain = payload
-        if self._set_clipboard_rich(html_doc, plain):
+        html_doc, plain, page = payload
+        copied = self._set_clipboard_rich(html_doc, plain)
+        if copied:
             self.log("✓ 已复制富文本（含 Word 公式）到剪贴板（%d 字符）。" % len(plain),
                      COL_STATUS_OK)
-        else:
+        self._preview_request = None
+        self._preview_input = self._copy_input
+        self.preview.files.Clear()
+        self.preview.files.Hide()
+        self.preview.Layout()
+        status = "已复制富文本，可粘贴到 Word / WPS" if copied else "已转换，复制失败"
+        if self._preview_input is not None and self._preview_input != self.txt_md.GetValue():
+            status = "输入已修改，请重新转换"
+        self.preview.display(page or "", status if page else "预览失败，请查看转换日志")
+        self._show_page(0)
+        if not copied:
             wx.MessageBox("无法写入剪贴板。", "错误", wx.OK | wx.ICON_ERROR)
 
     def _set_clipboard_rich(self, html_doc, plain):
@@ -1262,7 +1451,8 @@ class MainFrame(wx.Frame):
             html_obj.SetData(data)
             composite.Add(html_obj, True)
             composite.Add(wx.TextDataObject(plain), False)
-            wx.TheClipboard.SetData(composite)
+            if not wx.TheClipboard.SetData(composite):
+                return False
             wx.TheClipboard.Flush()
         except Exception as ex:
             self.log("✗ 剪贴板写入失败：%s" % ex, COL_STATUS_ERR)
@@ -1367,6 +1557,9 @@ class MainFrame(wx.Frame):
             return
 
         jobs = self._build_jobs(to_source, outdir, ref)
+        self._preview_request = None
+        self._preview_input = None
+        self.preview.reset()
         self._dst_by_src = {j["src"]: j["dst"] for j in jobs}
         self.last_outputs = []
         self.btn_copy.Enable(False)
@@ -1514,15 +1707,20 @@ class MainFrame(wx.Frame):
         summary = "转换完成：成功 %d，跳过 %d，失败 %d。" % (ok, skip, fail)
         self.log(("—" * 30) + "\n" + summary,
                  COL_STATUS_OK if fail == 0 else COL_STATUS_ERR)
-        wx.CallAfter(self._set_busy, False)
-        wx.CallAfter(self.btn_open.Enable, True)
-
-        def _enable_copy():
+        def _done():
+            if not self:
+                return
+            self._set_busy(False)
+            self.btn_open.Enable(True)
             self.last_outputs = outputs
             self.btn_copy.Enable(bool(outputs))
-        wx.CallAfter(_enable_copy)
-
-        def _done():
+            if outputs:
+                self.preview.files.SetItems([os.path.basename(p) for p in outputs])
+                self.preview.files.SetSelection(0)
+                self.preview.files.Show()
+                self.preview.Layout()
+                self._show_page(0)
+                self._preview_selected_file()
             wx.MessageBox(summary, "完成", wx.OK | wx.ICON_INFORMATION)
         wx.CallAfter(_done)
 
