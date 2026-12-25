@@ -92,12 +92,13 @@ math {font-family:"Cambria Math",math; font-size:1.12em}
 math[display=block] {margin:.85em 0}
 /* DOCX 回读后 Pandoc 会丢掉编号公式表的 class。 */
 :is(.md2word-equation,table:has(>tbody>tr:only-child>td:empty:first-child
-    +td>math[display=block])) td {border:0; padding:0; text-align:center}
-table:has(math) td[align=right] {text-align:right}
-.md2word-equation td:first-child,.md2word-equation td:last-child,
-table:has(>tbody>tr:only-child>td:empty:first-child+td>math) td:not(:nth-child(2))
-    {width:10%; white-space:nowrap}
-aside {height:90vh; display:grid; place-content:center; text-align:center;
+    +td>math[display=block])) td {border:0; padding:0}
+:is(.md2word-equation,table:has(>tbody>tr:only-child>td:empty:first-child
+    +td>math[display=block])) td:not(:nth-child(2)) {width:10%; white-space:nowrap}
+td[align=right],th[align=right] {text-align:right}
+td[align=center],th[align=center] {text-align:center}
+td[align=left],th[align=left] {text-align:left}
+aside {height:90vh; display:flex; flex-direction:column; justify-content:center; text-align:center;
        font:14px/2 "Microsoft YaHei UI",sans-serif; color:#647588}
 aside strong {font-size:17px; color:#324e68}
 """
@@ -106,7 +107,7 @@ aside strong {font-size:17px; color:#324e68}
 def preview_page(source, basic=False):
     """返回安全的预览页。无 WebView2 时将 MathML 退化为可读的 TeX。"""
     if source is None:
-        body = "<aside><strong>等待转换</strong><br>在左侧粘贴 Markdown，点击“转换并复制”后查看排版。</aside>"
+        body = "<aside><strong>等待转换</strong><p>在左侧粘贴 Markdown，点击“转换并复制”后查看排版。</p></aside>"
     else:
         parser = _PreviewParser()
         parser.feed(source)

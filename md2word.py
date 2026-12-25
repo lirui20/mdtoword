@@ -855,11 +855,15 @@ class PreviewCard(Card):
             self.view.SetPage(page, "")
         else:
             # WebView2 的 NavigateToString 有长度上限。
-            if self._large_page is None:
-                self._temp = tempfile.TemporaryDirectory(prefix="md2word_preview_")
-                self._large_page = Path(self._temp.name) / "preview.html"
-            self._large_page.write_text(page, encoding="utf-8")
-            self.view.LoadURL(self._large_page.as_uri())
+            try:
+                if self._large_page is None:
+                    self._temp = tempfile.TemporaryDirectory(prefix="md2word_preview_")
+                    self._large_page = Path(self._temp.name) / "preview.html"
+                self._large_page.write_text(page, encoding="utf-8")
+                self.view.LoadURL(self._large_page.as_uri())
+            except OSError:
+                self.view.SetPage("", "")
+                self.status.SetLabel("无法创建长文档预览，请检查临时目录")
 
     def reset(self):
         self.files.Clear()
@@ -879,7 +883,7 @@ class MainFrame(wx.Frame):
         self._dst_by_src = {}    # 源文件 -> 输出文件
         self._preview_request = None
         self._preview_running = False
-        self._preview_input = None
+        self._preview_from_input = False
 
         self._apply_icon()
         self._build_ui()
@@ -1012,10 +1016,8 @@ class MainFrame(wx.Frame):
         grid.Add(self._field_label(opt_card, "输出目录"), 0, wx.ALIGN_CENTER_VERTICAL)
         self._out_field = TextField(opt_card, hint="留空时请勾选“输出到源文件所在目录”")
         self.txt_outdir = self._out_field.text
-        self.txt_outdir.Enable(False)
         grid.Add(self._out_field, 1, wx.EXPAND)
         self.btn_outdir = FlatButton(opt_card, "浏览…", size=(78, 32))
-        self.btn_outdir.Enable(False)
         grid.Add(self.btn_outdir, 0)
 
         grid.Add(self._field_label(opt_card, "输入格式"), 0, wx.ALIGN_CENTER_VERTICAL)
@@ -1110,6 +1112,7 @@ class MainFrame(wx.Frame):
         self.btn_md_clear.Bind(wx.EVT_BUTTON, self.on_md_clear)
         self.btn_md_paste.Bind(wx.EVT_BUTTON, self.on_md_paste)
         self.chk_to_source.Bind(wx.EVT_CHECKBOX, self.on_toggle_outdir)
+        self.on_toggle_outdir(None)
         self.Bind(wx.EVT_CLOSE, self.on_close)
 
     # ------------------------------------------------------------ 视图辅助 --
@@ -1120,9 +1123,9 @@ class MainFrame(wx.Frame):
 
     def _input_changed(self, evt):
         evt.Skip()
-        if self._preview_input is not None:
+        if self._preview_from_input:
             if self.txt_md.IsEmpty():
-                self._preview_input = None
+                self._preview_from_input = False
                 self.preview.reset()
             else:
                 self.preview.status.SetLabel("输入已修改，请重新转换")
@@ -1131,7 +1134,7 @@ class MainFrame(wx.Frame):
         index = self.preview.files.GetSelection()
         if index == wx.NOT_FOUND:
             return
-        self._preview_input = None
+        self._preview_from_input = False
         self._preview_request = (self.last_outputs[index], index)
         self.preview.display("", "正在读取 Word 文档…")
         if not self._preview_running:
@@ -1243,6 +1246,7 @@ class MainFrame(wx.Frame):
                   self.btn_md_clear, self.btn_md_paste):
             w.Enable(not busy)
         self.chk_recursive.Enable(not busy)
+        self.on_toggle_outdir(None)
 
     # ---------------------------------------------------------------- 事件 --
     def on_add_files(self, _evt):
@@ -1414,6 +1418,7 @@ class MainFrame(wx.Frame):
     def _copy_done(self, payload, err):
         if not self:
             return
+        converted_input, self._copy_input = self._copy_input, None
         self._set_busy(False)
         btn = getattr(self, "_copy_button", None)
         if btn is not None and getattr(self, "_copy_label", None):
@@ -1428,12 +1433,12 @@ class MainFrame(wx.Frame):
             self.log("✓ 已复制富文本（含 Word 公式）到剪贴板（%d 字符）。" % len(plain),
                      COL_STATUS_OK)
         self._preview_request = None
-        self._preview_input = self._copy_input
+        self._preview_from_input = converted_input is not None
         self.preview.files.Clear()
         self.preview.files.Hide()
         self.preview.Layout()
         status = "已复制富文本，可粘贴到 Word / WPS" if copied else "已转换，复制失败"
-        if self._preview_input is not None and self._preview_input != self.txt_md.GetValue():
+        if self._preview_from_input and converted_input != self.txt_md.GetValue():
             status = "输入已修改，请重新转换"
         self.preview.display(page or "", status if page else "预览失败，请查看转换日志")
         self._show_page(0)
@@ -1558,7 +1563,7 @@ class MainFrame(wx.Frame):
 
         jobs = self._build_jobs(to_source, outdir, ref)
         self._preview_request = None
-        self._preview_input = None
+        self._preview_from_input = False
         self.preview.reset()
         self._dst_by_src = {j["src"]: j["dst"] for j in jobs}
         self.last_outputs = []
@@ -1721,7 +1726,8 @@ class MainFrame(wx.Frame):
                 self.preview.Layout()
                 self._show_page(0)
                 self._preview_selected_file()
-            wx.MessageBox(summary, "完成", wx.OK | wx.ICON_INFORMATION)
+            if fail or skip:
+                wx.MessageBox(summary, "完成", wx.OK | wx.ICON_INFORMATION)
         wx.CallAfter(_done)
 
     # ------------------------------------------------------------ 打开目录 --
