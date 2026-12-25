@@ -27,6 +27,7 @@ md2word.py —— 图形化将 Markdown 批量转换为 Word (.docx) 文档
 """
 
 import html
+import json
 import os
 import re
 import shutil
@@ -720,6 +721,8 @@ def _build_cf_html(html_doc):
 def _html_to_text(html_doc):
     """把 HTML 粗略转成纯文本，作为剪贴板兜底格式。"""
     s = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", "", html_doc)
+    s = re.sub(r"(?is)<math\b[^>]*>.*?<annotation\b[^>]*>(.*?)</annotation>\s*</semantics>\s*</math>",
+               lambda m: m[1], s)
     s = re.sub(r"(?is)<br\s*/?>", "\n", s)
     s = re.sub(r"(?is)</(p|div|h[1-6]|li|tr|table|blockquote|section)>", "\n", s)
     s = re.sub(r"(?is)<[^>]+>", "", s)
@@ -843,9 +846,33 @@ def _export_docx(dst, *, source=None, markdown=None, pandoc=None, opts=(), rende
             return render(str(src))
 
 
-# --------------------------------------------------------------------------- #
-# 主窗口
-# --------------------------------------------------------------------------- #
+def _word_pdf(docx, pdf):
+    """用独立的本机 Word 实例排版，只读打开程序生成的临时副本。"""
+    import pythoncom
+    from win32com.client import DispatchEx
+
+    pythoncom.CoInitialize()
+    try:
+        word = DispatchEx("Word.Application")
+        try:
+            word.Visible = False
+            word.DisplayAlerts = 0
+            word.AutomationSecurity = 3
+            doc = word.Documents.Open(str(docx), ConfirmConversions=False, ReadOnly=True,
+                                      AddToRecentFiles=False, Visible=False, NoEncodingDialog=True)
+            try:
+                doc.Repaginate()
+                doc.ExportAsFixedFormat(str(pdf), 17)
+            finally:
+                doc.Close(0)
+        finally:
+            word.Quit(0)
+    finally:
+        pythoncom.CoUninitialize()
+    if not pdf.is_file() or not pdf.stat().st_size:
+        raise RuntimeError("Word 没有生成预览文件。")
+
+
 class PreviewCard(Card):
     """只展示转换结果，WebView2 不可用时仍可查看基础排版。"""
 
@@ -866,32 +893,51 @@ class PreviewCard(Card):
 
         self.view = None
         self._large_page = None
+        self.pdf = None
+        self.pdf_url = None
+        self.book = wx.Simplebook(self)
+        self.generation = 0
+        self.on_copy = None
         edge = wx.html2.WebViewBackendEdge
         if wx.html2.WebView.IsBackendAvailable(edge):
             # 免安装版所在目录可能不可写，WebView2 缓存放到用户目录。
             os.environ.setdefault("WEBVIEW2_USER_DATA_FOLDER", os.path.join(
                 os.environ.get("LOCALAPPDATA") or tempfile.gettempdir(), "md2word", "WebView2"))
             try:
-                self.view = wx.html2.WebView.New(self, backend=edge)
+                self.view = wx.html2.WebView.New(self.book, backend=edge)
             except (RuntimeError, wx.wxAssertionError):
                 pass
         self.basic = self.view is None
         if self.basic:
-            self.view = wx.html.HtmlWindow(self, style=wx.html.HW_SCROLLBAR_AUTO)
+            self.view = wx.html.HtmlWindow(self.book, style=wx.html.HW_SCROLLBAR_AUTO)
             self.view.SetStandardFonts(11)
+            self.view.Bind(wx.EVT_CONTEXT_MENU, self._basic_menu)
         else:
-            self.view.EnableContextMenu(False)
+            self.view.EnableContextMenu(True)
+            self.view.AddScriptMessageHandler("previewBridge")
+            self.view.Bind(wx.html2.EVT_WEBVIEW_SCRIPT_MESSAGE_RECEIVED, self._message)
+            self.view.Bind(wx.html2.EVT_WEBVIEW_LOADED, self._paginate)
             self.view.Bind(wx.html2.EVT_WEBVIEW_NEWWINDOW, lambda event: event.Veto())
             self.view.Bind(wx.html2.EVT_WEBVIEW_NAVIGATING, self._on_navigate)
-        layout.Add(self.view, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, T.PAD)
-        note = "字体和分页以 Word / WPS 为准。"
-        if self.basic:
-            note = "基础预览 · 公式以 TeX 显示。 " + note
-        footer = wx.StaticText(self, label=note, style=wx.ST_ELLIPSIZE_END)
-        footer.SetFont(ui_font(9))
-        footer.SetForegroundColour(T.TEXT_MUTED)
+        self.book.AddPage(self.view, "A4 预览")
+        layout.Add(self.book, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, T.PAD)
         bottom = wx.BoxSizer(wx.HORIZONTAL)
-        bottom.Add(footer, 1, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+        self.prev = FlatButton(self, "上一页")
+        self.next = FlatButton(self, "下一页")
+        self.note = wx.StaticText(self, label="", style=wx.ST_ELLIPSIZE_END | wx.ALIGN_CENTER)
+        self.note.SetFont(ui_font(9))
+        self.note.SetForegroundColour(T.TEXT_MUTED)
+        self.btn_word = FlatButton(self, "Word 实际分页", size=(-1, 34))
+        self.btn_word.SetToolTip("用本机 Microsoft Word 生成只读打印预览，检查实际分页")
+        bottom.Add(self.prev, 0, wx.ALIGN_CENTER_VERTICAL)
+        bottom.Add(self.note, 1, wx.ALIGN_CENTER_VERTICAL | wx.LEFT | wx.RIGHT, 5)
+        bottom.Add(self.next, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 12)
+        bottom.Add(self.btn_word, 0, wx.RIGHT, 8)
+        self.prev.Bind(wx.EVT_BUTTON, lambda evt: self._go(-1))
+        self.next.Bind(wx.EVT_BUTTON, lambda evt: self._go(1))
+        if self.basic:
+            for control in (self.prev, self.next, self.btn_word):
+                control.Hide()
         self.btn_export = FlatButton(self, "导出 Word", kind="primary", size=(-1, 34))
         self.btn_export.Disable()
         bottom.Add(self.btn_export, 0)
@@ -900,6 +946,86 @@ class PreviewCard(Card):
         layout.AddSpacer(10)
         self.SetSizer(layout)
         self.reset()
+
+    def _basic_menu(self, _event):
+        with wx.Menu() as menu:
+            item = menu.Append(wx.ID_COPY, "复制")
+            item.Enable(bool(self.view.SelectionToText()))
+            menu.Append(wx.ID_SELECTALL, "全选")
+            menu.Bind(wx.EVT_MENU, lambda e: self.on_copy(None, self.view.SelectionToText()),
+                      id=wx.ID_COPY)
+            menu.Bind(wx.EVT_MENU, lambda e: self.view.SelectAll(), id=wx.ID_SELECTALL)
+            self.view.PopupMenu(menu)
+
+    def _paginate(self, _event):
+        script = Path(resource_path("pagination.js")).read_text(encoding="utf-8-sig")
+        self.view.RunScriptAsync(script)
+
+    def _go(self, delta):
+        if not self.basic:
+            self.view.RunScriptAsync("window.mdPager?.go(%d)" % delta)
+
+    def _message(self, event):
+        try:
+            msg = json.loads(event.GetString())
+        except ValueError:
+            return
+        if not isinstance(msg, dict):
+            return
+        kind = msg.get("type")
+        if kind == "pages" and self.book.GetSelection() == 0:
+            index, count = msg["page"], msg["count"]
+            self.note.SetLabel("A4  ·  第 %d / %d 页" % (index, count))
+            self.prev.Enable(index > 1)
+            self.next.Enable(index < count)
+        elif kind == "error":
+            self.note.SetLabel("分页失败，已切换为连续预览")
+        elif kind in ("copy", "text") and self.on_copy:
+            snippet = msg.get("html")
+            if kind == "copy" and snippet:
+                rich = '<html><head><meta charset="utf-8"></head><body>' + snippet + '</body></html>'
+                wx.CallAfter(self.on_copy, rich, _html_to_text(rich))
+            elif msg.get("text"):
+                wx.CallAfter(self.on_copy, None, msg["text"])
+
+    def show_pdf(self, path):
+        if self.pdf is None:
+            self.pdf = wx.html2.WebView.New(self.book, backend=wx.html2.WebViewBackendEdge)
+            self.pdf.EnableContextMenu(True)
+            self.pdf.Bind(wx.html2.EVT_WEBVIEW_NEWWINDOW, lambda evt: evt.Veto())
+            self.pdf.Bind(wx.html2.EVT_WEBVIEW_NAVIGATING, self._pdf_navigation)
+            self.pdf.Bind(wx.html2.EVT_WEBVIEW_ERROR, self._pdf_error)
+            self.book.AddPage(self.pdf, "Word 实际分页")
+        self.pdf_url = path.as_uri()
+        self.book.ChangeSelection(1)
+        self.prev.Hide()
+        self.next.Hide()
+        self.note.SetLabel("Word 打印预览 · 复制可编辑公式请返回 A4")
+        self.btn_word.SetLabel("返回 A4 预览")
+        self.Layout()
+        self.pdf.LoadURL(self.pdf_url)
+
+    def _pdf_navigation(self, event):
+        if event.GetURL().split("#")[0] in ("about:blank", self.pdf_url):
+            event.Skip()
+        else:
+            event.Veto()
+
+    def _pdf_error(self, _event):
+        if self.book.GetSelection() == 1:
+            self.show_paper()
+            self.status.SetLabel("无法加载 Word 打印预览，已返回 A4 预览")
+
+    def show_paper(self):
+        if self.book.GetSelection() == 1:
+            self.book.ChangeSelection(0)
+            self.pdf.LoadURL("about:blank")
+            self.pdf_url = None
+            self.prev.Show()
+            self.next.Show()
+            self.btn_word.SetLabel("Word 实际分页")
+            self.note.SetLabel(self._page_label)
+            self.Layout()
 
     def _on_navigate(self, event):
         url = event.GetURL()
@@ -910,6 +1036,12 @@ class PreviewCard(Card):
             event.Veto()
 
     def display(self, page, status):
+        self.generation += 1
+        self.show_paper()
+        self.prev.Disable()
+        self.next.Disable()
+        self.btn_word.Enable(not self.basic and "<main>" in page)
+        self.note.SetLabel("基础预览 · 公式以 TeX 显示" if self.basic else "A4 快速预览")
         self.status.SetLabel(status)
         if self.basic:
             self.view.SetPage(page)
