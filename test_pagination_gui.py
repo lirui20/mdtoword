@@ -71,9 +71,25 @@ def run():
             yield 100
         raise AssertionError((card.status.Label, card.note.Label, messages))
 
+    def check_alignment():
+        for left, right in ((f.input_title.GetParent(), card),
+                            (f.input_title, card.status),
+                            (f._md_field, card.book)):
+            a, b = left.GetScreenRect(), right.GetScreenRect()
+            assert a.top == b.top, (a, b)
+        assert f.input_title.GetScreenRect().height == card.status.GetScreenRect().height
+
     def checks():
         yield 800
         assert not f.notice.IsShown()
+        check_alignment()
+        f.btn_batch._emit()
+        yield 100
+        assert f.pages.GetSelection() == 1
+        f.btn_preview._emit()
+        yield 100
+        assert f.pages.GetSelection() == 0
+        check_alignment()
         preview_rect = card.GetScreenRect()
         f.txt_md.SetValue(sample())
         f.btn_md_convert._emit()
@@ -86,11 +102,13 @@ def run():
         assert f.notice.GetRect().bottom < f.pages.GetRect().top
         assert f.notice.GetRect().right < f.btn_preview.GetRect().left
         assert f.notice.GetScreenRect().bottom < f.txt_md.GetScreenRect().top
+        check_alignment()
         assert card.GetScreenRect() == preview_rect and not messages
         yield 2550
         assert f.notice.IsShown()
         yield 1250
         assert not f.notice.IsShown() and card.GetScreenRect() == preview_rect
+        check_alignment()
         print("PASS notice appeared, no focus/layout change, auto-dismiss", flush=True)
         info=js("""const q=s=>document.querySelectorAll(s);
         return [q('.sheet').length,q('thead[data-repeat]').length,q('tbody tr').length,

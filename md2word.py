@@ -378,6 +378,12 @@ class Card(wx.Panel):
         self.Bind(wx.EVT_PAINT, self._on_paint)
         self.Bind(wx.EVT_ERASE_BACKGROUND, lambda _e: None)
 
+    def heading(self, text, style=0):
+        label = wx.StaticText(self, label=text, style=style)
+        label.SetFont(ui_font(10.5, bold=True))
+        label.SetForegroundColour(T.TEXT)
+        return label
+
     def _on_paint(self, _evt):
         if not self or self.IsBeingDeleted():
             return
@@ -969,15 +975,16 @@ class PreviewCard(Card):
         super().__init__(parent)
         layout = wx.BoxSizer(wx.VERTICAL)
         bar = wx.BoxSizer(wx.HORIZONTAL)
-        self.status = wx.StaticText(self, label="转换结果", style=wx.ST_NO_AUTORESIZE)
-        self.status.SetFont(ui_font(9.5, bold=True))
-        self.status.SetForegroundColour(T.ACCENT)
+        self.status = self.heading("转换结果", wx.ST_NO_AUTORESIZE | wx.ST_ELLIPSIZE_END)
         bar.Add(self.status, 1, wx.ALIGN_CENTER_VERTICAL)
         self.files = wx.Choice(self)
         self.files.SetFont(ui_font(9))
         self.files.SetMinSize((160, -1))
         self.files.Hide()
         bar.Add(self.files, 1, wx.ALIGN_CENTER_VERTICAL)
+        # 批量预览显示文件选择器时，左右标题和内容区仍保持对齐。
+        self.header_height = max(self.status.GetBestSize().height, self.files.GetBestSize().height)
+        bar.SetMinSize((-1, self.header_height))
         layout.Add(bar, 0, wx.EXPAND | wx.ALL, T.PAD)
 
         self.view = None
@@ -1238,21 +1245,36 @@ class MainFrame(wx.Frame):
         panel = wx.Panel(self)
         panel.SetBackgroundColour(T.BG)
 
+        # 工具栏横跨两栏，中间留给浮动提示，切换页面不影响卡片位置。
+        root = wx.BoxSizer(wx.VERTICAL)
+        tabs = wx.BoxSizer(wx.HORIZONTAL)
+        help_text = "可导出 Word，或转换并复制。"
+        hint = wx.StaticText(panel, label=help_text, style=wx.ST_ELLIPSIZE_END)
+        hint.SetFont(ui_font(9))
+        hint.SetMinSize((1, -1))
+        hint.SetForegroundColour(T.TEXT_MUTED)
+        hint.SetToolTip(help_text)
+        tabs.Add(hint, 1, wx.ALIGN_CENTER_VERTICAL)
+        tabs.AddStretchSpacer(2)
+        self.btn_preview = FlatButton(panel, "格式预览", kind="primary")
+        self.btn_batch = FlatButton(panel, "批量转换与设置")
+        tabs.Add(self.btn_preview, 0, wx.RIGHT, 8)
+        tabs.Add(self.btn_batch)
+        root.Add(tabs, 0, wx.EXPAND | wx.TOP | wx.LEFT | wx.RIGHT, 12)
+        root.AddSpacer(10)
         outer = wx.BoxSizer(wx.HORIZONTAL)
 
         # ==================== 左栏：Markdown 粘贴输入 ====================
         left_card = Card(panel)
         lc = wx.BoxSizer(wx.VERTICAL)
-        lc.Add(self._title(left_card, "Markdown 输入"), 0)
-        hint = self._muted(
-            left_card,
-            "可直接导出 Word，或转换后预览并复制。")
-        hint.Wrap(420)
-        lc.Add(hint, 0, wx.TOP, 4)
+        input_bar = wx.BoxSizer(wx.HORIZONTAL)
+        self.input_title = left_card.heading("Markdown 输入")
+        input_bar.Add(self.input_title, 1, wx.ALIGN_CENTER_VERTICAL)
+        lc.Add(input_bar, 0, wx.EXPAND | wx.BOTTOM, T.PAD)
 
         self._md_field = TextField(left_card, multiline=True, mono=True)
         self.txt_md = self._md_field.text
-        lc.Add(self._md_field, 1, wx.EXPAND | wx.TOP, 12)
+        lc.Add(self._md_field, 1, wx.EXPAND)
 
         md_tools = wx.BoxSizer(wx.HORIZONTAL)
         self.btn_md_clear = FlatButton(left_card, "清空")
@@ -1268,19 +1290,12 @@ class MainFrame(wx.Frame):
         wrap = wx.BoxSizer(wx.VERTICAL)
         wrap.Add(lc, 1, wx.EXPAND | wx.ALL, T.PAD)
         left_card.SetSizer(wrap)
-        outer.Add(left_card, 3, wx.EXPAND | wx.TOP | wx.BOTTOM | wx.LEFT, 12)
+        outer.Add(left_card, 3, wx.EXPAND | wx.LEFT, 12)
 
         # ==================== 右栏：格式预览 / 文件批量转换 ====================
-        column = wx.BoxSizer(wx.VERTICAL)
-        tabs = wx.BoxSizer(wx.HORIZONTAL)
-        self.btn_preview = FlatButton(panel, "格式预览", kind="primary")
-        self.btn_batch = FlatButton(panel, "批量转换与设置")
-        tabs.AddStretchSpacer()
-        tabs.Add(self.btn_preview, 0, wx.RIGHT, 8)
-        tabs.Add(self.btn_batch)
-        column.Add(tabs, 0, wx.EXPAND | wx.BOTTOM, 10)
         self.pages = wx.Simplebook(panel)
         self.preview = PreviewCard(self.pages)
+        input_bar.SetMinSize((-1, self.preview.header_height))
         self.pages.AddPage(self.preview, "格式预览")
         batch = wx.Panel(self.pages)
         batch.SetBackgroundColour(T.BG)
@@ -1289,7 +1304,7 @@ class MainFrame(wx.Frame):
         # --- 待转换文件 ---
         files_card = Card(batch)
         fc = wx.BoxSizer(wx.VERTICAL)
-        fc.Add(self._title(files_card, "待转换文件"), 0)
+        fc.Add(files_card.heading("待转换文件"), 0)
 
         bar = wx.BoxSizer(wx.HORIZONTAL)
         self.btn_add_files = FlatButton(files_card, "添加文件…")
@@ -1327,7 +1342,7 @@ class MainFrame(wx.Frame):
         # --- 转换选项 ---
         opt_card = Card(batch)
         oc = wx.BoxSizer(wx.VERTICAL)
-        oc.Add(self._title(opt_card, "转换选项"), 0)
+        oc.Add(opt_card.heading("转换选项"), 0)
 
         grid = wx.FlexGridSizer(cols=3, vgap=10, hgap=10)
         grid.AddGrowableCol(1, 1)
@@ -1409,9 +1424,9 @@ class MainFrame(wx.Frame):
 
         batch.SetSizer(right)
         self.pages.AddPage(batch, "批量转换与设置")
-        column.Add(self.pages, 1, wx.EXPAND)
-        outer.Add(column, 5, wx.EXPAND | wx.ALL, 12)
-        panel.SetSizer(outer)
+        outer.Add(self.pages, 5, wx.EXPAND | wx.LEFT | wx.RIGHT, 12)
+        root.Add(outer, 1, wx.EXPAND | wx.BOTTOM, 12)
+        panel.SetSizer(root)
         self.notice = CopyNotice(panel, self.btn_preview)
 
         # --- 事件绑定 ---
@@ -1511,20 +1526,6 @@ class MainFrame(wx.Frame):
         else:
             self.preview.display(page, "Word 文档   %d / %d" %
                                  (request[1] + 1, len(self.last_outputs)))
-
-    @staticmethod
-    def _title(parent, text):
-        st = wx.StaticText(parent, label=text)
-        st.SetFont(ui_font(10.5, bold=True))
-        st.SetForegroundColour(T.TEXT)
-        return st
-
-    @staticmethod
-    def _muted(parent, text):
-        st = wx.StaticText(parent, label=text)
-        st.SetFont(ui_font(9))
-        st.SetForegroundColour(T.TEXT_MUTED)
-        return st
 
     @staticmethod
     def _field_label(parent, text):
