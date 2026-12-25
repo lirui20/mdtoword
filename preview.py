@@ -163,7 +163,8 @@ class _PreviewParser(HTMLParser):
 
 _CSS = """
 * {box-sizing:border-box}
-body {margin:0; background:#eef1f5; color:#202b38; font:16px/1.75
+html {scrollbar-color:#b8c8dd #edf2f9; scrollbar-width:thin}
+body {margin:0; background:#edf2f9; color:#202b38; font:16px/1.75
       "Times New Roman","SimSun",serif; overflow-wrap:anywhere}
 main {margin:16px auto; width:calc(100% - 32px); max-width:794px;
       min-height:calc(100vh - 32px); padding:clamp(24px,7vw,68px) clamp(20px,calc(50% - 294px),120px);
@@ -173,12 +174,15 @@ main.paged {--fit:1; width:auto; max-width:none; margin:0; padding:12px 0;
             background:none; border:none; box-shadow:none}
 .sheet {width:calc(210mm * var(--fit)); height:calc(297mm * var(--fit));
         margin:0 auto 20px; position:relative; overflow:hidden;
-        outline:1px solid #d5dce2; box-shadow:0 2px 7px #172e4614}
+        outline:1px solid #d4ddea; box-shadow:0 3px 10px #20375b21}
 .paper {position:relative; width:210mm; height:297mm; padding:72pt 90pt;
         background:white; transform:scale(var(--fit)); transform-origin:top left}
 .content {height:100%; display:flow-root}
 .content > :first-child {margin-top:0 !important}
-.content math[display=block] {max-width:100%; overflow-x:auto}
+.content math[display=block] {max-width:100%; overflow:visible}
+.content p:has(>math[display=block]), .content td:has(>math[display=block]) {
+    overflow-x:auto; overflow-y:hidden; scrollbar-width:thin
+}
 .pageNo {position:absolute; right:90pt; bottom:28pt; user-select:none;
          color:#778494; font:10pt "Segoe UI",sans-serif; font-variant-numeric:tabular-nums}
 .pageNo::after {content:attr(data-text)}
@@ -201,7 +205,13 @@ td[align=center],th[align=center] {text-align:center}
 td[align=left],th[align=left] {text-align:left}
 aside {height:90vh; display:flex; flex-direction:column; justify-content:center; text-align:center;
        font:14px/2 "Microsoft YaHei UI",sans-serif; color:#647588}
-aside strong {font-size:17px; color:#324e68}
+aside strong {font-size:18px; color:#30548c}
+aside p {margin:4px 20px}
+aside::before {content:""; align-self:center; width:37px; height:46px; margin-bottom:16px;
+    border:2px solid #6693dd; border-radius:5px; box-shadow:0 3px 9px #233e7510;
+    background:linear-gradient(#90afe1 0 0) 8px 12px/20px 2px no-repeat,
+               linear-gradient(#90afe1 0 0) 8px 21px/20px 2px no-repeat,
+               linear-gradient(#90afe1 0 0) 8px 30px/13px 2px no-repeat, white}
 """
 
 

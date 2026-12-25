@@ -73,11 +73,11 @@ def run():
 
     def check_alignment():
         for left, right in ((f.input_title.GetParent(), card),
-                            (f.input_title, card.status),
-                            (f._md_field, card.book)):
+                            (f.input_title, card.title),
+                            (f.txt_md, card.book)):
             a, b = left.GetScreenRect(), right.GetScreenRect()
             assert a.top == b.top, (a, b)
-        assert f.input_title.GetScreenRect().height == card.status.GetScreenRect().height
+        assert f.input_title.GetScreenRect().height == card.title.GetScreenRect().height
 
     def checks():
         yield 800

@@ -62,24 +62,24 @@ MD_EXTS = (".md", ".markdown", ".mdown", ".mkd", ".mkdn", ".mdwn", ".mdtxt", ".m
 # 视觉主题：蓝白工作区
 # --------------------------------------------------------------------------- #
 class T:
-    BG           = wx.Colour("#EBF2FC")
-    SURFACE      = wx.Colour("#FFFFFF")
-    SURFACE_ALT  = wx.Colour("#F4F8FF")
-    TRACK        = wx.Colour("#E2EAFA")
-    BORDER       = wx.Colour("#C6D4E7")
-    BORDER_HI    = wx.Colour("#8DACE0")
-    TEXT         = wx.Colour("#16243A")
-    TEXT_MUTED   = wx.Colour("#50647D")
-    ACCENT       = wx.Colour("#115BE1")
-    ACCENT_HI    = wx.Colour("#094FCB")
-    ACCENT_LO    = wx.Colour("#0942A6")
-    ACCENT_SOFT  = wx.Colour("#DFEBFF")
-    DISABLED     = wx.Colour("#91A3B9")
-    FOCUS        = wx.Colour("#538BF1")
-    OK           = wx.Colour("#087455")
-    ERR          = wx.Colour("#AF314D")
-    SKIP         = wx.Colour("#8A6A2F")
-    ROW_ALT      = wx.Colour("#F6F9FF")
+    BG           = wx.Colour(0xEB, 0xF2, 0xFC)
+    SURFACE      = wx.Colour(0xFF, 0xFF, 0xFF)
+    SURFACE_ALT  = wx.Colour(0xF4, 0xF8, 0xFF)
+    TRACK        = wx.Colour(0xE2, 0xEA, 0xFA)
+    BORDER       = wx.Colour(0xC6, 0xD4, 0xE7)
+    BORDER_HI    = wx.Colour(0x8D, 0xAC, 0xE0)
+    TEXT         = wx.Colour(0x16, 0x24, 0x3A)
+    TEXT_MUTED   = wx.Colour(0x50, 0x64, 0x7D)
+    ACCENT       = wx.Colour(0x11, 0x5B, 0xE1)
+    ACCENT_HI    = wx.Colour(0x09, 0x4F, 0xCB)
+    ACCENT_LO    = wx.Colour(0x09, 0x42, 0xA6)
+    ACCENT_SOFT  = wx.Colour(0xDF, 0xEB, 0xFF)
+    DISABLED     = wx.Colour(0x91, 0xA3, 0xB9)
+    FOCUS        = wx.Colour(0x53, 0x8B, 0xF1)
+    OK           = wx.Colour(0x08, 0x74, 0x55)
+    ERR          = wx.Colour(0xAF, 0x31, 0x4D)
+    SKIP         = wx.Colour(0x8A, 0x6A, 0x2F)
+    ROW_ALT      = wx.Colour(0xF6, 0xF9, 0xFF)
     RADIUS_CARD  = 10
     RADIUS_CTRL  = 6
     PAD          = 14
@@ -458,6 +458,11 @@ class Card(wx.Panel):
         self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
         self.Bind(wx.EVT_PAINT, self._on_paint)
         self.Bind(wx.EVT_ERASE_BACKGROUND, lambda _e: None)
+
+    def separator(self, sizer):
+        rule = wx.Panel(self, size=(-1, 1), style=wx.BORDER_NONE)
+        rule.SetBackgroundColour(T.BORDER)
+        sizer.Add(rule, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 1)
 
     def heading(self, text, style=0):
         label = wx.StaticText(self, label=text, style=style)
@@ -1060,7 +1065,13 @@ class PreviewCard(Card):
         super().__init__(parent)
         layout = wx.BoxSizer(wx.VERTICAL)
         bar = wx.BoxSizer(wx.HORIZONTAL)
-        self.status = self.heading("转换结果", wx.ST_NO_AUTORESIZE | wx.ST_ELLIPSIZE_END)
+        self.title = self.heading("转换结果")
+        bar.Add(_page_icon(self), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+        bar.Add(self.title, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 14)
+        self.status = wx.StaticText(self, label="", style=wx.ST_NO_AUTORESIZE | wx.ST_ELLIPSIZE_END)
+        self.status.SetFont(ui_font(9))
+        self.status.SetForegroundColour(T.TEXT_MUTED)
+        self.status.SetMinSize((1, -1))
         bar.Add(self.status, 1, wx.ALIGN_CENTER_VERTICAL)
         self.files = wx.Choice(self)
         self.files.SetFont(ui_font(9))
@@ -1068,9 +1079,10 @@ class PreviewCard(Card):
         self.files.Hide()
         bar.Add(self.files, 1, wx.ALIGN_CENTER_VERTICAL)
         # 批量预览显示文件选择器时，左右标题和内容区仍保持对齐。
-        self.header_height = max(self.status.GetBestSize().height, self.files.GetBestSize().height)
+        self.header_height = max(self.title.GetBestSize().height, self.files.GetBestSize().height)
         bar.SetMinSize((-1, self.header_height))
         layout.Add(bar, 0, wx.EXPAND | wx.ALL, T.PAD)
+        self.separator(layout)
 
         self.view = None
         self._large_page = None
@@ -1105,30 +1117,32 @@ class PreviewCard(Card):
             self.view.Bind(wx.html2.EVT_WEBVIEW_NEWWINDOW, lambda event: event.Veto())
             self.view.Bind(wx.html2.EVT_WEBVIEW_NAVIGATING, self._on_navigate)
         self.book.AddPage(self.view, "A4 预览")
-        layout.Add(self.book, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, T.PAD)
+        layout.Add(self.book, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 1)
+        self.separator(layout)
         bottom = wx.BoxSizer(wx.HORIZONTAL)
-        self.prev = FlatButton(self, "上一页")
-        self.next = FlatButton(self, "下一页")
+        self.prev = FlatButton(self, "上一页", size=(-1, T.ACTION_H), icon="prev")
+        self.next = FlatButton(self, "下一页", size=(-1, T.ACTION_H), icon="next")
         self.note = wx.StaticText(self, label="", style=wx.ST_ELLIPSIZE_END | wx.ALIGN_CENTER)
-        self.note.SetFont(ui_font(9))
+        self.note.SetFont(ui_font(9.5))
         self.note.SetForegroundColour(T.TEXT_MUTED)
-        self.btn_word = FlatButton(self, "Word 实际分页", size=(-1, 34))
+        self.note.SetMinSize((self.FromDIP(96), -1))
+        self.btn_word = FlatButton(self, "Word 实际分页", size=(-1, T.ACTION_H))
         self.btn_word.SetToolTip("用本机 Microsoft Word 生成只读打印预览，检查实际分页")
         bottom.Add(self.prev, 0, wx.ALIGN_CENTER_VERTICAL)
-        bottom.Add(self.note, 1, wx.ALIGN_CENTER_VERTICAL | wx.LEFT | wx.RIGHT, 5)
-        bottom.Add(self.next, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 12)
-        bottom.Add(self.btn_word, 0, wx.RIGHT, 8)
+        bottom.Add(self.note, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT | wx.RIGHT, 5)
+        bottom.Add(self.next, 0, wx.ALIGN_CENTER_VERTICAL)
+        bottom.AddStretchSpacer()
+        bottom.AddSpacer(8)
+        bottom.Add(self.btn_word, 0, wx.RIGHT, 10)
         self.prev.Bind(wx.EVT_BUTTON, lambda evt: self._go(-1))
         self.next.Bind(wx.EVT_BUTTON, lambda evt: self._go(1))
         if self.basic:
             for control in (self.prev, self.next, self.btn_word):
                 control.Hide()
-        self.btn_export = FlatButton(self, "导出 Word", kind="primary", size=(-1, 34))
+        self.btn_export = FlatButton(self, "导出 Word", kind="primary", size=(-1, T.ACTION_H), icon="download")
         self.btn_export.Disable()
         bottom.Add(self.btn_export, 0)
-        layout.AddSpacer(10)
-        layout.Add(bottom, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, T.PAD)
-        layout.AddSpacer(10)
+        layout.Add(bottom, 0, wx.EXPAND | wx.ALL, T.PAD)
         self.SetSizer(layout)
         self.reset()
 
@@ -1165,7 +1179,7 @@ class PreviewCard(Card):
         kind = msg.get("type")
         if kind == "pages" and self.book.GetSelection() == 0:
             index, count = msg["page"], msg["count"]
-            self._page_label = "A4  ·  第 %d / %d 页" % (index, count)
+            self._page_label = "第 %d / %d 页" % (index, count)
             self.note.SetLabel(self._page_label)
             self.prev.Enable(index > 1)
             self.next.Enable(index < count)
@@ -1194,7 +1208,7 @@ class PreviewCard(Card):
         self.book.ChangeSelection(1)
         self.prev.Hide()
         self.next.Hide()
-        self.note.SetLabel("Word 打印预览 · 复制可编辑公式请返回 A4")
+        self.note.SetLabel("Word 打印预览")
         self.status.SetLabel("Word 实际分页 · 打印预览")
         self.btn_word.SetLabel("返回 A4 预览")
         self.Layout()
@@ -1271,7 +1285,7 @@ class PreviewCard(Card):
         self.files.Clear()
         self.files.Hide()
         self.Layout()
-        self.display(preview_page(None, self.basic), "转换结果")
+        self.display(preview_page(None, self.basic), "")
 
 
 class MainFrame(wx.Frame):
@@ -1333,86 +1347,88 @@ class MainFrame(wx.Frame):
         # 工具栏横跨两栏，中间留给浮动提示，切换页面不影响卡片位置。
         root = wx.BoxSizer(wx.VERTICAL)
         tabs = wx.BoxSizer(wx.HORIZONTAL)
-        help_text = "可导出 Word，或转换并复制。"
-        hint = wx.StaticText(panel, label=help_text, style=wx.ST_ELLIPSIZE_END)
-        hint.SetFont(ui_font(9))
-        hint.SetMinSize((1, -1))
-        hint.SetForegroundColour(T.TEXT_MUTED)
-        hint.SetToolTip(help_text)
-        tabs.Add(hint, 1, wx.ALIGN_CENTER_VERTICAL)
+        brand = wx.StaticText(panel, label="Markdown 转 Word", style=wx.ST_ELLIPSIZE_END)
+        brand.SetFont(ui_font(12, bold=True))
+        brand.SetForegroundColour(T.TEXT)
+        brand.SetMinSize((1, -1))
+        tabs.Add(brand, 1, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 4)
         tabs.AddStretchSpacer(2)
-        self.btn_preview = FlatButton(panel, "格式预览", kind="primary")
-        self.btn_batch = FlatButton(panel, "批量转换与设置")
-        tabs.Add(self.btn_preview, 0, wx.RIGHT, 8)
+        self.btn_preview = FlatButton(panel, "格式预览", kind="primary", segment="left")
+        self.btn_batch = FlatButton(panel, "批量转换与设置", segment="right")
+        tabs.Add(self.btn_preview)
         tabs.Add(self.btn_batch)
         root.Add(tabs, 0, wx.EXPAND | wx.TOP | wx.LEFT | wx.RIGHT, 12)
-        root.AddSpacer(10)
+        root.AddSpacer(12)
         outer = wx.BoxSizer(wx.HORIZONTAL)
 
-        # ==================== 左栏：Markdown 粘贴输入 ====================
+        # 左右两栏使用相同的标题栏、分隔线和底部工具栏高度。
         left_card = Card(panel)
         lc = wx.BoxSizer(wx.VERTICAL)
         input_bar = wx.BoxSizer(wx.HORIZONTAL)
         self.input_title = left_card.heading("Markdown 输入")
+        input_bar.Add(_page_icon(left_card), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
         input_bar.Add(self.input_title, 1, wx.ALIGN_CENTER_VERTICAL)
-        lc.Add(input_bar, 0, wx.EXPAND | wx.BOTTOM, T.PAD)
-
-        self._md_field = TextField(left_card, multiline=True, mono=True)
-        self.txt_md = self._md_field.text
-        lc.Add(self._md_field, 1, wx.EXPAND)
-
+        lc.Add(input_bar, 0, wx.EXPAND | wx.ALL, T.PAD)
+        left_card.separator(lc)
+        self.txt_md = MarkdownEditor(left_card, ui_font(11), mono_font(10))
+        lc.Add(self.txt_md, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 1)
+        left_card.separator(lc)
         md_tools = wx.BoxSizer(wx.HORIZONTAL)
-        self.btn_md_clear = FlatButton(left_card, "清空")
-        self.btn_md_paste = FlatButton(left_card, "粘贴")
-        md_tools.Add(self.btn_md_clear, 1, wx.RIGHT, 8)
-        md_tools.Add(self.btn_md_paste, 1)
-        lc.Add(md_tools, 0, wx.EXPAND | wx.TOP, 12)
-
+        self.btn_md_clear = FlatButton(left_card, "清空", size=(-1, T.ACTION_H))
+        self.btn_md_paste = FlatButton(left_card, "粘贴", size=(-1, T.ACTION_H))
+        md_tools.Add(self.btn_md_clear, 0, wx.RIGHT, 10)
+        md_tools.Add(self.btn_md_paste)
+        md_tools.AddStretchSpacer()
         self.btn_md_convert = FlatButton(
-            left_card, "转换并复制（含公式）", kind="primary", size=(-1, 34))
-        lc.Add(self.btn_md_convert, 0, wx.EXPAND | wx.TOP, 10)
+            left_card, "转换并复制", kind="primary", size=(-1, T.ACTION_H), icon="copy")
+        self.btn_md_convert.SetToolTip("转换并复制到剪贴板，包含可编辑的 Word 公式")
+        md_tools.Add(self.btn_md_convert, 0, wx.LEFT, 8)
+        lc.Add(md_tools, 0, wx.EXPAND | wx.ALL, T.PAD)
+        left_card.SetSizer(lc)
+        outer.Add(left_card, 2, wx.EXPAND | wx.LEFT, 12)
 
-        wrap = wx.BoxSizer(wx.VERTICAL)
-        wrap.Add(lc, 1, wx.EXPAND | wx.ALL, T.PAD)
-        left_card.SetSizer(wrap)
-        outer.Add(left_card, 3, wx.EXPAND | wx.LEFT, 12)
-
-        # ==================== 右栏：格式预览 / 文件批量转换 ====================
+        # 右栏：格式预览 / 文件批量转换
         self.pages = wx.Simplebook(panel)
         self.preview = PreviewCard(self.pages)
         input_bar.SetMinSize((-1, self.preview.header_height))
         self.pages.AddPage(self.preview, "格式预览")
-        batch = wx.Panel(self.pages)
+        batch = wx.ScrolledWindow(self.pages, style=wx.HSCROLL | wx.VSCROLL | wx.BORDER_NONE)
+        batch.SetScrollRate(12, 12)
         batch.SetBackgroundColour(T.BG)
         right = wx.BoxSizer(wx.VERTICAL)
 
         # --- 待转换文件 ---
         files_card = Card(batch)
         fc = wx.BoxSizer(wx.VERTICAL)
-        fc.Add(files_card.heading("待转换文件"), 0)
+        files_head = wx.BoxSizer(wx.HORIZONTAL)
+        files_head.Add(files_card.heading("待转换文件"))
+        files_head.AddStretchSpacer()
+        self.chk_recursive = self._checkbox(files_card, "递归子文件夹", checked=True)
+        files_head.Add(self.chk_recursive, 0, wx.ALIGN_CENTER_VERTICAL)
+        fc.Add(files_head, 0, wx.EXPAND)
 
         bar = wx.BoxSizer(wx.HORIZONTAL)
         self.btn_add_files = FlatButton(files_card, "添加文件…")
         self.btn_add_dir = FlatButton(files_card, "添加文件夹…")
         self.btn_remove = FlatButton(files_card, "移除选中")
         self.btn_clear = FlatButton(files_card, "清空列表")
-        self.chk_recursive = self._checkbox(files_card, "递归子文件夹", checked=True)
         bar.Add(self.btn_add_files, 0, wx.RIGHT, 8)
         bar.Add(self.btn_add_dir, 0, wx.RIGHT, 8)
-        bar.AddSpacer(20)
+        bar.AddStretchSpacer()
+        bar.AddSpacer(8)
         bar.Add(self.btn_remove, 0, wx.RIGHT, 8)
         bar.Add(self.btn_clear, 0)
-        bar.AddStretchSpacer(1)
-        bar.Add(self.chk_recursive, 0, wx.ALIGN_CENTER_VERTICAL)
         fc.Add(bar, 0, wx.EXPAND | wx.TOP, 12)
 
         self.list = wx.dataview.DataViewListCtrl(
             files_card, style=wx.dataview.DV_SINGLE | wx.dataview.DV_ROW_LINES)
         self.list.SetBackgroundColour(T.SURFACE)
         self.list.SetFont(ui_font(9.5))
+        self.list.SetMinSize((1, self.FromDIP(135)))
         self.list.AppendTextColumn("文件名", width=210)
         self.list.AppendTextColumn("所在目录", width=380)
         self.list.AppendTextColumn("状态", width=100)
+        self.list.Bind(wx.EVT_SIZE, self._fit_file_columns)
         try:
             self.list.SetAlternateRowColour(T.ROW_ALT)
         except Exception:
@@ -1427,18 +1443,25 @@ class MainFrame(wx.Frame):
         # --- 转换选项 ---
         opt_card = Card(batch)
         oc = wx.BoxSizer(wx.VERTICAL)
-        oc.Add(opt_card.heading("转换选项"), 0)
+        options_head = wx.BoxSizer(wx.HORIZONTAL)
+        options_head.Add(opt_card.heading("转换选项"), 0, wx.ALIGN_CENTER_VERTICAL)
+        options_head.AddStretchSpacer()
+        self.btn_advanced = FlatButton(opt_card, "高级选项", size=(-1, 28))
+        self.btn_advanced.SetToolTip("输入格式、参考样式和 Pandoc 额外参数")
+        options_head.Add(self.btn_advanced)
+        oc.Add(options_head, 0, wx.EXPAND)
+
+        output = wx.BoxSizer(wx.HORIZONTAL)
+        output.Add(self._field_label(opt_card, "输出目录"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 10)
+        self._out_field = TextField(opt_card, hint="选择输出目录或勾选下方源文件目录")
+        self.txt_outdir = self._out_field.text
+        output.Add(self._out_field, 1, wx.EXPAND | wx.RIGHT, 10)
+        self.btn_outdir = FlatButton(opt_card, "浏览…", size=(78, 32))
+        output.Add(self.btn_outdir)
+        oc.Add(output, 0, wx.EXPAND | wx.TOP, 10)
 
         grid = wx.FlexGridSizer(cols=3, vgap=10, hgap=10)
         grid.AddGrowableCol(1, 1)
-
-        grid.Add(self._field_label(opt_card, "输出目录"), 0, wx.ALIGN_CENTER_VERTICAL)
-        self._out_field = TextField(opt_card, hint="留空时请勾选“输出到源文件所在目录”")
-        self.txt_outdir = self._out_field.text
-        grid.Add(self._out_field, 1, wx.EXPAND)
-        self.btn_outdir = FlatButton(opt_card, "浏览…", size=(78, 32))
-        grid.Add(self.btn_outdir, 0)
-
         grid.Add(self._field_label(opt_card, "输入格式"), 0, wx.ALIGN_CENTER_VERTICAL)
         self._from_field = TextField(
             opt_card, hint="留空 = 自动识别（公式安全，默认按 markdown 处理）")
@@ -1459,21 +1482,33 @@ class MainFrame(wx.Frame):
         grid.Add(self._extra_field, 1, wx.EXPAND)
         grid.Add(self._blank(opt_card), 0)
 
-        oc.Add(grid, 0, wx.EXPAND | wx.TOP, 14)
+        oc.Add(grid, 0, wx.EXPAND | wx.TOP, 10)
+        oc.Hide(grid)
+
+        def toggle_options(_event):
+            expanded = not oc.IsShown(grid)
+            oc.Show(grid, expanded)
+            self.btn_advanced.SetLabel("收起选项" if expanded else "高级选项")
+            opt_card.InvalidateBestSize()
+            batch.FitInside()
+            batch.Layout()
+            opt_card.Layout()
+
+        self.btn_advanced.Bind(wx.EVT_BUTTON, toggle_options)
 
         self.chk_math = self._checkbox(
             opt_card, "LaTeX 公式 → Word 原生公式（\\tag 编号右对齐）", checked=True)
-        oc.Add(self.chk_math, 0, wx.TOP, 16)
+        oc.Add(self.chk_math, 0, wx.TOP, 10)
 
-        chkrow = wx.BoxSizer(wx.HORIZONTAL)
+        chkrow = wx.FlexGridSizer(cols=2, vgap=8, hgap=22)
         self.chk_to_source = self._checkbox(opt_card, "输出到源文件所在目录")
         self.chk_keep_struct = self._checkbox(opt_card, "保留相对目录结构")
         self.chk_overwrite = self._checkbox(opt_card, "覆盖已存在的文件")
         self.chk_toc = self._checkbox(opt_card, "生成目录 (--toc)")
         for c in (self.chk_to_source, self.chk_keep_struct,
                   self.chk_overwrite, self.chk_toc):
-            chkrow.Add(c, 0, wx.RIGHT, 22)
-        oc.Add(chkrow, 0, wx.TOP, 12)
+            chkrow.Add(c)
+        oc.Add(chkrow, 0, wx.TOP, 8)
 
         wrap = wx.BoxSizer(wx.VERTICAL)
         wrap.Add(oc, 1, wx.EXPAND | wx.ALL, T.PAD)
@@ -1499,7 +1534,7 @@ class MainFrame(wx.Frame):
 
         self._log_field = TextField(run_card, multiline=True, readonly=True, mono=True)
         self.log_ctrl = self._log_field.text
-        self._log_field.SetMinSize((-1, 84))
+        self._log_field.SetMinSize((-1, self.FromDIP(64)))
         rc.Add(self._log_field, 0, wx.EXPAND | wx.TOP, 12)
 
         wrap = wx.BoxSizer(wx.VERTICAL)
@@ -1509,10 +1544,16 @@ class MainFrame(wx.Frame):
 
         batch.SetSizer(right)
         self.pages.AddPage(batch, "批量转换与设置")
-        outer.Add(self.pages, 5, wx.EXPAND | wx.LEFT | wx.RIGHT, 12)
+        # 批量页由滚动区域承载，避免它的最小宽度挤占 Markdown 编辑区。
+        self.pages.SetMinSize((self.preview.GetBestSize().width + 10, 1))
+        outer.Add(self.pages, 3, wx.EXPAND | wx.LEFT | wx.RIGHT, 12)
         root.Add(outer, 1, wx.EXPAND | wx.BOTTOM, 12)
         panel.SetSizer(root)
         self.notice = CopyNotice(panel, self.btn_preview)
+        self.SetMinClientSize((max(self.FromDIP(780), root.GetMinSize().width), self.FromDIP(460)))
+        initial = self.GetSize()
+        initial.DecTo(wx.Display(self).GetClientArea().GetSize())
+        self.SetSize(initial)
 
         # --- 事件绑定 ---
         self.btn_preview.Bind(wx.EVT_BUTTON, lambda evt: self._show_page(0))
@@ -1525,7 +1566,7 @@ class MainFrame(wx.Frame):
             field.Bind(wx.EVT_TEXT, self._settings_changed)
         for field in (self.chk_math, self.chk_toc):
             field.Bind(wx.EVT_CHECKBOX, self._settings_changed)
-        self.txt_md.Bind(wx.EVT_TEXT, self._input_changed)
+        self.txt_md.Bind(stc.EVT_STC_CHANGE, self._input_changed)
         self.btn_add_files.Bind(wx.EVT_BUTTON, self.on_add_files)
         self.btn_add_dir.Bind(wx.EVT_BUTTON, self.on_add_dir)
         self.btn_remove.Bind(wx.EVT_BUTTON, self.on_remove)
@@ -1543,6 +1584,18 @@ class MainFrame(wx.Frame):
         self.Bind(wx.EVT_CLOSE, self.on_close)
 
     # ------------------------------------------------------------ 视图辅助 --
+    def _fit_file_columns(self, event):
+        event.Skip()
+        available = self.list.GetClientSize().width - wx.SystemSettings.GetMetric(wx.SYS_VSCROLL_X)
+        if available < 200:
+            return
+        status = min(available // 4, self.FromDIP(122))
+        name = (available - status) * 2 // 5
+        for i, width in enumerate((name, available - name - status, status)):
+            col = self.list.GetColumn(i)
+            if col.GetWidth() != width:
+                col.SetWidth(width)
+
     def _show_page(self, index):
         self.pages.ChangeSelection(index)
         self.btn_preview.SetPrimary(index == 0)
@@ -1939,7 +1992,8 @@ class MainFrame(wx.Frame):
             return
         if not self.txt_md.GetValue():
             return
-        self.txt_md.Clear()
+        self.txt_md.SelectAll()
+        self.txt_md.ReplaceSelection("")
         self.txt_md.SetFocus()
 
     def on_md_paste(self, _evt):
@@ -1951,7 +2005,7 @@ class MainFrame(wx.Frame):
             wx.MessageBox("剪贴板中没有可粘贴的文本。", "提示",
                           wx.OK | wx.ICON_INFORMATION)
             return
-        self.txt_md.WriteText(text)
+        self.txt_md.ReplaceSelection(text)
         self.txt_md.SetFocus()
 
     @staticmethod
