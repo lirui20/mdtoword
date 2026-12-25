@@ -73,6 +73,67 @@ class ExportTests(unittest.TestCase):
 
 
 class ClipboardTests(unittest.TestCase):
+    def test_word_numbered_equation_clipboard(self):
+        formulas = [
+            r"T_1=9550\frac{P_1}{n_1}\ (\mathrm{N}\cdot\mathrm{m})\tag{2-3}",
+            r"T_2=9550\frac{P_1\eta}{n_2}\ (\mathrm{N}\cdot\mathrm{m})\tag{2-4}",
+            r"z_2=\mathrm{round}(i\cdot z_1),\beta\in[8^\circ,20^\circ]\tag{3-1}",
+            r"d_1=\frac{m_nz_1}{\cos\beta},d_2=\frac{m_nz_2}{\cos\beta}\tag{3-2}",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "压力测试.md"
+            lua = src.with_suffix(".lua")
+            lua.write_text(app.LUA_EQNO, encoding="utf8")
+            md = "\n\n".join("$$" + expr + "$$" for expr in formulas)
+            src.write_text(md, encoding="utf8")
+            opts = ["-f", "markdown", "--lua-filter", str(lua)]
+            pandoc = app.find_pandoc()
+            raw = app._run_markdown_conversion([pandoc, str(src), *opts, "-t", "html", "--mathml"])
+            docx = src.with_suffix(".docx")
+            app._export_docx(docx, markdown=md, pandoc=pandoc, opts=opts)
+            reread = app._run_markdown_conversion([pandoc, str(docx), "-f", "docx", "-t", "html", "--mathml"])
+            for source in (app._normalize_equation_tables_html(raw.stdout), reread.stdout):
+                rich = clipboard_html(source)
+                data = app._build_cf_html(rich)
+                start, end = [int(re.search(k + br":(\d+)", data)[1])
+                              for k in (b"StartFragment", b"EndFragment")]
+                fragment = data[start:end].decode("utf8")
+                self.assertEqual(data[end:end+18], b"<!--EndFragment-->")
+                self.assertEqual(re.findall(r"<math\b.*?</math>", fragment, re.S),
+                                 re.findall(r"<math\b.*?</math>", rich, re.S))
+                self.assertEqual(fragment.count("mso-table-layout-alt:fixed"), 4)
+                self.assertEqual(re.findall(r'<td width="(\d+%)"', fragment), ["8%", "84%", "8%"]*4)
+                self.assertEqual(re.findall(r'<p align="right"[^>]*>([^<]+)</p>', fragment),
+                                 ["(2-3)", "(2-4)", "(3-1)", "(3-2)"])
+                self.assertEqual(fragment.count('<p align="center"'), 4)
+
+    def test_numbered_layout_leaves_ordinary_table_alone(self):
+        source = ('<table><tbody><tr><td></td><td><math display="inline"><mi>x</mi>'
+                  '</math></td><td>(3-1)</td></tr></tbody></table>')
+        self.assertEqual(app.word_clipboard_layout(source), source)
+
+    def test_cross_page_layout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "sample.docx"
+            table = "| 编号 | 数值 |\n|---|---|\n" + "".join(
+                f"| R{i:03} | {i} |\n" for i in range(1, 97))
+            app._export_docx(out, markdown=table + "\n传动比\n\n$$i=n_1/n_2$$",
+                             pandoc=app.find_pandoc(), opts=["-f", "markdown"])
+            with zipfile.ZipFile(out) as z:
+                body = ET.fromstring(z.read("word/document.xml")).find("{*}body")
+            rows = body.findall("{*}tbl/{*}tr")
+            self.assertEqual(len(rows), 97)
+            self.assertIsNotNone(rows[0].find("{*}trPr/{*}tblHeader"))
+            self.assertTrue(all(row.find("{*}trPr/{*}cantSplit") is not None for row in rows))
+            label, eq = body.findall("{*}p")[-2:]
+            self.assertIsNotNone(label.find("{*}pPr/{*}keepNext"))
+            self.assertIsNotNone(eq.find("{*}pPr/{*}keepLines"))
+            self.assertIsNotNone(eq.find("{*}oMathPara"))
+
+    def test_plain_table(self):
+        self.assertEqual(app._html_to_text("<tr><td>R001</td><td>转速</td></tr>"),
+                         "R001\t转速")
+
     def test_math_in_table_and_list(self):
         math = '<math display="inline"><mi>i</mi></math>'
         html = ('<table><tr><td>' + math + '</td><td>传动比 ' + math +

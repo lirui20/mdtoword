@@ -173,6 +173,18 @@ def apply_layout(files, default):
             compat = (b'<w:compat><w:compatSetting w:name="compatibilityMode" '
                       b'w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>')
             files["word/settings.xml"] = settings.replace(b"<w:rsids", compat + b"<w:rsids", 1)
+        # 只将短说明与紧接的独立公式绑定，不把长段、连续公式一起推到下一页。
+        for previous, following in zip(body, list(body)[1:]):
+            if previous.tag != W + "p" or previous.find(M + "oMathPara") is not None:
+                continue
+            if not ((following.tag == W + "p" and following.find(M + "oMathPara") is not None)
+                    or (following.tag == W + "tbl" and _numbered(following.findall(W + "tr")))):
+                continue
+            text = "".join(n.text or "" for n in previous.iter(W + "t")).strip()
+            if 0 < len(text) <= 60 and previous.find(".//" + W + "br") is None:
+                props = _props(previous, "pPr")
+                child(props, "keepNext")
+                child(props, "keepLines")
         for p in body.findall(W + "p"):
             pr = _props(p, "pPr")
             if p.find(M + "oMathPara") is not None:

@@ -202,6 +202,50 @@ def clipboard_html(source):
             + _formatted_body(source, clipboard=True) + '</body></html>')
 
 
+# 仅匹配单行三列的编号公式。DOCX 回读、预览区选取的片段可能缺少
+# class 或 colgroup，不能依赖它们，也不能改动带行内公式的普通表格。
+_NUMBERED_ROW = re.compile(
+    r'<table\b[^>]*>\s*(?:<colgroup\b[^>]*>(?:\s*<col\b[^>]*>)*\s*</colgroup>\s*)?'
+    r'(?:<tbody\b[^>]*>\s*)?<tr\b[^>]*>\s*'
+    r'<td\b[^>]*>\s*</td>\s*'
+    r'<td\b[^>]*>\s*(?P<math><math\b[^>]*\bdisplay="block"[^>]*>'
+    r'(?:(?!</math>).)*</math>)\s*</td>\s*'
+    r'<td\b[^>]*>\s*(?P<number>\([^<>]+\))\s*</td>\s*'
+    r'</tr>\s*(?:</tbody>\s*)?</table>', re.I | re.S)
+
+
+def word_clipboard_layout(document):
+    """在生成 CF_HTML 偏移量之前补全 Word 粘贴时需要的表格和段落属性。"""
+    if '<math' not in document or '<table' not in document:
+        return document
+
+    def equation(match):
+        # 与导出的 8 / 84 / 8 三列等比。Word 可能忽略 colgroup，
+        # 还会为裸文本套用默认段落，因此同时指定 td 和 p 的对齐方式。
+        cells = []
+        widths = (8, 84, 8)
+        for width, align, content in zip(widths, ('left', 'center', 'right'),
+                                         ('&#160;', match['math'], match['number'])):
+            nowrap = 'white-space:nowrap;' if align == 'right' else ''
+            cells.append(
+                f'<td width="{width}%" align="{align}" valign="middle" '
+                f'style="width:{width}%;mso-width-percent:{width * 10};'
+                f'border:none;padding:0cm;vertical-align:middle;text-align:{align};{nowrap}">'
+                f'<p align="{align}" style="{_TEXT}margin:0cm;text-indent:0cm;'
+                f'line-height:normal;text-align:{align};{nowrap}">{content}</p></td>')
+        cols = ''.join(f'<col width="{w}%" style="width:{w}%;">' for w in widths)
+        return (
+            '<table class="md2word-equation" width="100%" border="0" cellpadding="0" '
+            'cellspacing="0" style="width:100%;mso-width-percent:1000;table-layout:fixed;'
+            'mso-table-layout-alt:fixed;border-collapse:collapse;border:none;'
+            'mso-table-lspace:0pt;mso-table-rspace:0pt;mso-padding-alt:0cm 0cm 0cm 0cm;'
+            'margin:8pt 0cm;"><colgroup>' + cols + '</colgroup>'
+            '<tbody><tr style="page-break-inside:avoid;">' + ''.join(cells) +
+            '</tr></tbody></table>')
+
+    return _NUMBERED_ROW.sub(equation, document)
+
+
 def preview_page(source, basic=False):
     """返回安全的预览页。无 WebView2 时将 MathML 退化为可读的 TeX。"""
     if source is None:

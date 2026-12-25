@@ -7,6 +7,7 @@
 
 import os
 import shutil
+import zipfile
 from importlib.util import find_spec
 
 
@@ -15,6 +16,17 @@ if not PANDOC_EXE:
     raise SystemExit('打包失败：未找到 pandoc，无法生成免安装版本。')
 PANDOC_DIR = os.path.dirname(PANDOC_EXE)
 WX_DIR = os.path.dirname(find_spec("wx").origin)
+
+# 离线版通过环境变量指定 WebView2 ZIP，根目录即 msedgewebview2.exe 所在目录。
+runtime_zip = os.environ.get("MD2WORD_RUNTIME_ZIP")
+runtime_data = []
+if runtime_zip:
+    if os.path.basename(runtime_zip) != "WebView2.zip":
+        raise SystemExit("请将离线运行时命名为 WebView2.zip")
+    with zipfile.ZipFile(runtime_zip) as package:
+        for entry in ("msedgewebview2.exe", "msedge.dll", "EBWebView/x64/EmbeddedBrowserWebView.dll"):
+            package.getinfo(entry)
+    runtime_data.append((runtime_zip, "."))
 
 PANDOC_DATAS = []
 for filename in ('COPYING.rtf', 'COPYRIGHT.txt'):
@@ -50,7 +62,7 @@ a = Analysis(
         ('logo/logo.ico', 'logo'),
         ('logo/logo.png', 'logo'),
         ('pagination.js', '.'),
-    ] + PANDOC_DATAS,
+    ] + PANDOC_DATAS + runtime_data,
     hiddenimports=['wx.dataview'],
     hookspath=[],
     hooksconfig={},
@@ -68,6 +80,9 @@ exe = EXE(
     a.datas,
     [],
     name='Markdown转Word批量转换器',
+    # 已压缩的运行时不再压缩，避免每次启动都解压整个浏览器。
+    cdict={'BINARY': 1, 'EXTENSION': 1, 'DATA': 0, 'PYSOURCE': 1,
+           'PYMODULE': 1, 'PYZ': 0, 'SYMLINK': 0, 'EXECUTABLE': 1} if runtime_zip else None,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

@@ -88,6 +88,7 @@
     }
   }
 
+  let tableId = 0;
   function placeTable(table) {
     if (table.classList.contains("md2word-equation") || !table.tBodies.length ||
         table.querySelector("[rowspan]")) return place(table);
@@ -100,6 +101,7 @@
     const widths = cells ? Array.from(cells,c=>c.getBoundingClientRect().width) : [];
     table.remove();
     const shell = table.cloneNode(false);
+    shell.dataset.logicalTable = String(++tableId);
     shell.style.tableLayout = "fixed";
     if (widths.length) {
       const cols = document.createElement("colgroup");
@@ -190,7 +192,12 @@
       else {
         const next = input.slice(i+1,i+5).find(x=>x.nodeType===1);
         let reserve = n.matches("h1,h2,h3,h4,h5,h6") && next ? 42 : 0;
-        if (next?.matches("p[align=center],.md2word-equation")) reserve = 62;
+        if (next?.matches("p[align=center],.md2word-equation") &&
+            !n.matches("p[align=center],.md2word-equation")) {
+          area.append(next);
+          reserve = Math.min(area.clientHeight / 2, next.getBoundingClientRect().height + 22);
+          next.remove();
+        }
         place(n,reserve);
       }
     }
@@ -215,16 +222,30 @@
   // 将选区端点扩展到整个公式，移除页框、页码和重复表头。
   function selection() {
     const s = getSelection();
-    if (!s.rangeCount || s.isCollapsed || !main.contains(s.anchorNode)) return null;
+    if (!s.rangeCount || s.isCollapsed) return null;
     const r = s.getRangeAt(0).cloneRange();
+    if (!r.intersectsNode(main)) return null;
+    if (!main.contains(r.startContainer)) r.setStart(main,0);
+    if (!main.contains(r.endContainer)) r.setEnd(main,main.childNodes.length);
     const element = n=>n.nodeType===1 ? n : n.parentElement;
     const a=element(r.startContainer).closest("math"), b=element(r.endContainer).closest("math");
     if (a) r.setStartBefore(a);
     if (b) r.setEndAfter(b);
+    // 从公式中间开始拖选到编号时，Range 会略过左侧空单元格。
+    // 保留完整的三列结构。只复制公式或只选编号时不扩展选区。
+    const startCell = element(r.startContainer).closest("td");
+    if (startCell?.cellIndex === 1 && !startCell.contains(r.endContainer)) {
+      const table = startCell.closest("table");
+      const cells = startCell.parentElement.cells;
+      if (table?.rows.length === 1 && cells.length === 3 &&
+          !cells[0].textContent.trim() && startCell.querySelector('math[display="block"]') &&
+          /^\(.+\)$/.test(cells[2].textContent.trim())) r.setStartBefore(table);
+    }
     const wrap=document.createElement("div");
     let frag=r.cloneContents();
     for (let el=element(r.commonAncestorContainer); el && el!==main && !el.classList.contains("content"); el=el.parentElement) {
-      if (el.matches("p,li,ul,ol,em,strong,b,i,code,pre,blockquote,h1,h2,h3,h4,h5,h6")) {
+      if (el.matches("td,th")) break;
+      if (el.matches("p,li,ul,ol,em,strong,b,i,code,pre,blockquote,h1,h2,h3,h4,h5,h6,tr,tbody,thead,tfoot,table")) {
         const parent=el.cloneNode(false);
         parent.append(frag);
         frag=parent;
@@ -233,6 +254,21 @@
     wrap.append(frag);
     wrap.querySelectorAll(".pageNo,thead[data-repeat]").forEach(n=>n.remove());
     wrap.querySelectorAll(".sheet,.paper,.content").forEach(n=>n.replaceWith(...n.childNodes));
+    // 将跨页选区还原成同一张表，避免 Word 在分页处插入空段或第二张表。
+    const pieces = new Map();
+    for (const t of wrap.querySelectorAll("table[data-logical-table]")) {
+      const id = t.dataset.logicalTable;
+      delete t.dataset.logicalTable;
+      if (!pieces.has(id)) {
+        pieces.set(id,t);
+        continue;
+      }
+      const first = pieces.get(id);
+      const body = first.tBodies[0] || first.createTBody();
+      for (const part of Array.from(t.tBodies)) body.append(...part.childNodes);
+      if (t.tFoot) first.append(t.tFoot);
+      t.remove();
+    }
     return wrap.innerHTML;
   }
   function copy(html) {
@@ -268,7 +304,14 @@
     menu.style.top=Math.max(2,Math.min(e.clientY,innerHeight-menu.offsetHeight-6))+"px";
   });
   document.addEventListener("mousedown",e=>{if(!menu.contains(e.target)) hide();});
-  document.addEventListener("keydown",e=>{if(e.key==="Escape") hide();});
+  document.addEventListener("keydown",e=>{
+    if(e.key==="Escape") hide();
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase()==="a") {
+      e.preventDefault();
+      hide();
+      getSelection().selectAllChildren(main);
+    }
+  });
   window.addEventListener("blur",hide);
   window.addEventListener("scroll",hide,{passive:true});
   document.addEventListener("copy",e=>{

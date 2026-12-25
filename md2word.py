@@ -35,6 +35,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import zipfile
 from pathlib import Path
 
@@ -43,7 +44,8 @@ import wx.dataview
 import wx.html
 import wx.html2
 
-from preview import clipboard_html, preview_page
+from preview import clipboard_html, preview_page, word_clipboard_layout
+from offline_webview import prepare as prepare_webview
 from word_layout import apply_layout
 
 # --------------------------------------------------------------------------- #
@@ -685,7 +687,7 @@ def _build_cf_html(html_doc):
     marker_s = "<!--StartFragment-->"
     marker_e = "<!--EndFragment-->"
 
-    doc = html_doc
+    doc = word_clipboard_layout(html_doc)
     m = re.search(r"<body[^>]*>", doc, flags=re.I)
     if m:
         doc = doc[:m.end()] + marker_s + doc[m.end():]
@@ -723,6 +725,7 @@ def _html_to_text(html_doc):
     s = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", "", html_doc)
     s = re.sub(r"(?is)<math\b[^>]*>.*?<annotation\b[^>]*>(.*?)</annotation>\s*</semantics>\s*</math>",
                lambda m: m[1], s)
+    s = re.sub(r"(?is)</t[dh]>\s*(?=<t[dh]\b)", "\t", s)
     s = re.sub(r"(?is)<br\s*/?>", "\n", s)
     s = re.sub(r"(?is)</(p|div|h[1-6]|li|tr|table|blockquote|section)>", "\n", s)
     s = re.sub(r"(?is)<[^>]+>", "", s)
@@ -861,7 +864,7 @@ def _word_pdf(docx, pdf):
             doc = word.Documents.Open(str(docx), ConfirmConversions=False, ReadOnly=True,
                                       AddToRecentFiles=False, Visible=False, NoEncodingDialog=True)
             try:
-                doc.Repaginate()
+                # 打印导出本身会完成分页，避免在导出前强制多做一次全篇排版。
                 doc.ExportAsFixedFormat(str(pdf), 17)
             finally:
                 doc.Close(0)
@@ -897,6 +900,8 @@ class PreviewCard(Card):
         self.pdf_url = None
         self.book = wx.Simplebook(self)
         self.generation = 0
+        self._page_label = "A4 快速预览"
+        self.has_document = False
         self.on_copy = None
         edge = wx.html2.WebViewBackendEdge
         if wx.html2.WebView.IsBackendAvailable(edge):
@@ -975,7 +980,8 @@ class PreviewCard(Card):
         kind = msg.get("type")
         if kind == "pages" and self.book.GetSelection() == 0:
             index, count = msg["page"], msg["count"]
-            self.note.SetLabel("A4  ·  第 %d / %d 页" % (index, count))
+            self._page_label = "A4  ·  第 %d / %d 页" % (index, count)
+            self.note.SetLabel(self._page_label)
             self.prev.Enable(index > 1)
             self.next.Enable(index < count)
         elif kind == "error":
@@ -988,7 +994,7 @@ class PreviewCard(Card):
             elif msg.get("text"):
                 wx.CallAfter(self.on_copy, None, msg["text"])
 
-    def show_pdf(self, path):
+    def prepare_pdf_view(self):
         if self.pdf is None:
             self.pdf = wx.html2.WebView.New(self.book, backend=wx.html2.WebViewBackendEdge)
             self.pdf.EnableContextMenu(True)
@@ -996,14 +1002,20 @@ class PreviewCard(Card):
             self.pdf.Bind(wx.html2.EVT_WEBVIEW_NAVIGATING, self._pdf_navigation)
             self.pdf.Bind(wx.html2.EVT_WEBVIEW_ERROR, self._pdf_error)
             self.book.AddPage(self.pdf, "Word 实际分页")
-        self.pdf_url = path.as_uri()
+
+    def show_pdf(self, path):
+        self.prepare_pdf_view()
+        url = path.as_uri()
         self.book.ChangeSelection(1)
         self.prev.Hide()
         self.next.Hide()
         self.note.SetLabel("Word 打印预览 · 复制可编辑公式请返回 A4")
+        self.status.SetLabel("Word 实际分页 · 打印预览")
         self.btn_word.SetLabel("返回 A4 预览")
         self.Layout()
-        self.pdf.LoadURL(self.pdf_url)
+        if url != self.pdf_url:
+            self.pdf_url = url
+            self.pdf.LoadURL(url)
 
     def _pdf_navigation(self, event):
         if event.GetURL().split("#")[0] in ("about:blank", self.pdf_url):
@@ -1011,20 +1023,21 @@ class PreviewCard(Card):
         else:
             event.Veto()
 
-    def _pdf_error(self, _event):
-        if self.book.GetSelection() == 1:
+    def _pdf_error(self, event):
+        if (self.book.GetSelection() == 1 and self.pdf_url and
+                event.GetURL().split("#")[0] == self.pdf_url):
+            self.pdf_url = None
             self.show_paper()
             self.status.SetLabel("无法加载 Word 打印预览，已返回 A4 预览")
 
     def show_paper(self):
         if self.book.GetSelection() == 1:
             self.book.ChangeSelection(0)
-            self.pdf.LoadURL("about:blank")
-            self.pdf_url = None
             self.prev.Show()
             self.next.Show()
             self.btn_word.SetLabel("Word 实际分页")
             self.note.SetLabel(self._page_label)
+            self.status.SetLabel("A4 快速预览")
             self.Layout()
 
     def _on_navigate(self, event):
@@ -1040,8 +1053,10 @@ class PreviewCard(Card):
         self.show_paper()
         self.prev.Disable()
         self.next.Disable()
-        self.btn_word.Enable(not self.basic and "<main>" in page)
-        self.note.SetLabel("基础预览 · 公式以 TeX 显示" if self.basic else "A4 快速预览")
+        self.has_document = "<main>" in page
+        self.btn_word.Enable(not self.basic and self.has_document)
+        self._page_label = "基础预览 · 公式以 TeX 显示" if self.basic else "A4 快速预览"
+        self.note.SetLabel(self._page_label)
         self.status.SetLabel(status)
         if self.basic:
             self.view.SetPage(page)
@@ -1080,6 +1095,12 @@ class MainFrame(wx.Frame):
         self._preview_running = False
         self._preview_input = None
         self._batch_copy_text = None
+        self._word_cache = None
+        self._word_task = None
+        self._word_lock = threading.Lock()
+        self._word_timer = wx.Timer(self)
+        self.Bind(wx.EVT_TIMER, self._word_tick, self._word_timer)
+        self._copy_serial = 0
         self._export_dir = ""
 
         self._apply_icon()
@@ -1296,6 +1317,12 @@ class MainFrame(wx.Frame):
         self.btn_batch.Bind(wx.EVT_BUTTON, lambda evt: self._show_page(1))
         self.preview.files.Bind(wx.EVT_CHOICE, self._preview_selected_file)
         self.preview.btn_export.Bind(wx.EVT_BUTTON, self.on_export_word)
+        self.preview.btn_word.Bind(wx.EVT_BUTTON, self.on_word_preview)
+        self.preview.on_copy = self._copy_selection
+        for field in (self.txt_ref, self.txt_from, self.txt_extra):
+            field.Bind(wx.EVT_TEXT, self._settings_changed)
+        for field in (self.chk_math, self.chk_toc):
+            field.Bind(wx.EVT_CHECKBOX, self._settings_changed)
         self.txt_md.Bind(wx.EVT_TEXT, self._input_changed)
         self.btn_add_files.Bind(wx.EVT_BUTTON, self.on_add_files)
         self.btn_add_dir.Bind(wx.EVT_BUTTON, self.on_add_dir)
@@ -1321,6 +1348,7 @@ class MainFrame(wx.Frame):
 
     def _input_changed(self, evt):
         evt.Skip()
+        self._discard_word_preview()
         if not self.busy and (self.preview.files.GetCount() or self._batch_copy_text is not None):
             self._batch_copy_text = None
             self._preview_request = None
@@ -1333,11 +1361,14 @@ class MainFrame(wx.Frame):
                 self.preview.reset()
             else:
                 self.preview.status.SetLabel("输入已修改，请重新转换")
+                self.preview.btn_word.Enable(not self.busy and not self.preview.basic and
+                                             self.txt_md.GetValue() == self._preview_input)
 
     def _preview_selected_file(self, _evt=None):
         index = self.preview.files.GetSelection()
         if index == wx.NOT_FOUND:
             return
+        self._discard_word_preview()
         self._preview_input = None
         self._batch_copy_text = None
         self._preview_request = (self.last_outputs[index], index)
@@ -1453,6 +1484,9 @@ class MainFrame(wx.Frame):
             w.Enable(not busy)
         self.chk_recursive.Enable(not busy)
         self.preview.files.Enable(not busy)
+        self.preview.btn_word.Enable(not busy and not self.preview.basic and self.preview.has_document
+                                     and (self._preview_input is None or
+                                          self._preview_input == self.txt_md.GetValue()))
         self._update_export_button()
         self.on_toggle_outdir(None)
 
@@ -1504,6 +1538,7 @@ class MainFrame(wx.Frame):
     def on_clear(self, _evt):
         if self.preview.files.GetCount():
             self._preview_request = None
+            self._discard_word_preview()
             self.preview.reset()
         self.list.DeleteAllItems()
         self.entries.clear()
@@ -1589,6 +1624,7 @@ class MainFrame(wx.Frame):
         return _normalize_equation_tables_html(proc.stdout)
 
     def _start_rich_copy(self, sources, cleanup_dir=None, button=None):
+        self._cancel_word_task()
         opts = self._common_pandoc_opts()
         self._copy_input = self.txt_md.GetValue() if button is self.btn_md_convert else None
         self._copy_button = button
@@ -1646,6 +1682,7 @@ class MainFrame(wx.Frame):
             self.log("✓ 已复制富文本（含 Word 公式）到剪贴板（%d 字符）。" % len(plain),
                      COL_STATUS_OK)
         self._preview_request = None
+        self._discard_word_preview()
         self._preview_input = converted_input
         self._batch_copy_text = batch_text
         self.preview.files.Clear()
@@ -1656,21 +1693,42 @@ class MainFrame(wx.Frame):
         if converted_input is not None and converted_input != self.txt_md.GetValue():
             status = "输入已修改，请重新转换"
         self.preview.display(page or "", status if page else "预览失败，请查看转换日志")
+        if converted_input is not None and converted_input != self.txt_md.GetValue():
+            self.preview.btn_word.Disable()
         self._show_page(0)
         if not copied:
             wx.MessageBox("无法写入剪贴板。", "错误", wx.OK | wx.ICON_ERROR)
 
+    def _copy_selection(self, rich, plain):
+        """菜单与 Ctrl+C 复用同一条复制路径。只重试最近一次请求。"""
+        if not self:
+            return
+        self._copy_serial += 1
+        serial, generation = self._copy_serial, self.preview.generation
+
+        def write(attempt=0):
+            if not self or serial != self._copy_serial or generation != self.preview.generation:
+                return
+            if self._set_clipboard_rich(rich, plain):
+                self.preview.status.SetLabel("已复制到剪贴板")
+            elif attempt < 4:
+                wx.CallLater(60 * (attempt + 1), write, attempt + 1)
+            else:
+                self.preview.status.SetLabel("剪贴板正忙，请重新复制")
+        write()
+
     def _set_clipboard_rich(self, html_doc, plain):
         """把 HTML(含 MathML) + 纯文本兜底写入剪贴板。"""
-        data = _build_cf_html(html_doc)
+        data = _build_cf_html(html_doc) if html_doc else None
         if not wx.TheClipboard.Open():
             return False
         try:
             composite = wx.DataObjectComposite()
-            html_obj = wx.CustomDataObject(wx.DataFormat("HTML Format"))
-            html_obj.SetData(data)
-            composite.Add(html_obj, True)
-            composite.Add(wx.TextDataObject(plain), False)
+            if data:
+                html_obj = wx.CustomDataObject(wx.DataFormat("HTML Format"))
+                html_obj.SetData(data)
+                composite.Add(html_obj, True)
+            composite.Add(wx.TextDataObject(plain), not data)
             if not wx.TheClipboard.SetData(composite):
                 return False
             wx.TheClipboard.Flush()
@@ -1743,32 +1801,147 @@ class MainFrame(wx.Frame):
         if btn.GetToolTipText() != hint:
             btn.SetToolTip(hint)
 
-    def on_export_word(self, _evt):
-        if self.busy:
-            return
+    def _discard_word_preview(self):
+        self._cancel_word_task()
+        self.preview.show_paper()
+        if self.preview.pdf_url:
+            self.preview.pdf_url = None
+            self.preview.pdf.LoadURL("about:blank")
+        self._word_cache = None
+
+    def _settings_changed(self, event):
+        event.Skip()
+        if (self._word_cache or self._word_task) and self.preview.files.GetSelection() == wx.NOT_FOUND:
+            self._discard_word_preview()
+            self.preview.status.SetLabel("排版设置已修改，请重新核对分页")
+
+    def _word_request(self):
+        """实际分页和导出必须使用同一份 Markdown、模板及选项。"""
         index = self.preview.files.GetSelection()
         source = self.last_outputs[index] if index != wx.NOT_FOUND else None
         from_input = source is None and self._batch_copy_text is None
         markdown = self.txt_md.GetValue() if from_input else self._batch_copy_text
         opts = []
+        ref = None
         if not source:
             if not markdown or not markdown.strip():
-                wx.MessageBox("请先输入 Markdown 内容。", "导出 Word", wx.OK | wx.ICON_INFORMATION)
-                return
+                raise ValueError("请先输入 Markdown 内容。")
             if not self.pandoc:
-                wx.MessageBox("未找到 Pandoc，无法导出。", "导出 Word", wx.OK | wx.ICON_ERROR)
-                return
+                raise ValueError("未找到 Pandoc，无法生成文档。")
+            opts = self._common_pandoc_opts()
             ref = self.txt_ref.GetValue().strip()
-            if ref and not os.path.isfile(ref):
-                wx.MessageBox("参考样式文档不存在：\n" + ref, "导出 Word", wx.OK | wx.ICON_ERROR)
-                return
-            try:
-                opts = self._common_pandoc_opts()
-            except OSError as ex:
-                wx.MessageBox(str(ex), "导出失败", wx.OK | wx.ICON_ERROR)
-                return
             if ref:
                 opts += ["--reference-doc", ref]
+        stamp = None
+        if source or ref:
+            info = Path(source or ref).stat()
+            stamp = (info.st_size, info.st_mtime_ns)
+        key = (self.preview.generation, source, markdown, tuple(opts), stamp)
+        return key, source, markdown, opts, from_input
+
+    def on_word_preview(self, _evt):
+        if self.busy or self.preview.basic:
+            return
+        if self._word_task:
+            self._cancel_word_task()
+            self.preview.status.SetLabel("已取消预览 · 当前为 A4 快速预览")
+            return
+        if self.preview.book.GetSelection() == 1:
+            self.preview.show_paper()
+            return
+        try:
+            key, source, markdown, opts, from_input = self._word_request()
+            if from_input and self._preview_input != markdown:
+                self.preview.status.SetLabel("输入已修改，请重新转换")
+                return
+            if self._word_cache and self._word_cache[0] == key:
+                self.preview.show_pdf(Path(self._word_cache[1].name) / "preview.pdf")
+                return
+        except (OSError, ValueError) as ex:
+            wx.MessageBox(str(ex), "实际分页", wx.OK | wx.ICON_ERROR)
+            return
+        self._discard_word_preview()
+        self._word_task = task = threading.Event()
+        self._word_started = time.monotonic()
+        self.preview.btn_word.SetLabel("取消预览")
+        self.preview.status.SetLabel("正在准备 Word 文档，可继续使用 A4 预览…")
+        self._word_timer.Start(1000)
+        threading.Thread(target=self._word_worker, args=(task, key, source, markdown, opts),
+                         daemon=True).start()
+        wx.CallAfter(self._prepare_view, task)
+
+    def _prepare_view(self, task):
+        if self and self._word_task is task:
+            self.preview.prepare_pdf_view()
+
+    def _cancel_word_task(self):
+        # Word 可能正在执行不可中断的 COM 调用。只撤销本次请求，不结束用户的 Word。
+        if self._word_task:
+            self._word_task.set()
+            self._word_task = None
+            self._word_timer.Stop()
+            self.preview.btn_word.SetLabel("Word 实际分页")
+
+    def _word_tick(self, _evt):
+        if self._word_task and not self.busy:
+            elapsed = int(time.monotonic() - self._word_started)
+            self.preview.status.SetLabel("Word 后台排版中 · %d 秒 · 可继续翻页、复制或导出" % elapsed)
+
+    def _word_worker(self, task, key, source, markdown, opts):
+        temp = None
+        try:
+            with self._word_lock:
+                if task.is_set():
+                    return
+                temp = tempfile.TemporaryDirectory(prefix="md2word_print_", ignore_cleanup_errors=True)
+                folder = Path(temp.name)
+                docx = folder / "preview.docx"
+                _export_docx(docx, source=source, markdown=markdown, pandoc=self.pandoc, opts=opts)
+                if task.is_set():
+                    return
+                _word_pdf(docx, folder / "preview.pdf")
+        except Exception as ex:
+            if not task.is_set():
+                wx.CallAfter(self._word_ready, task, key, None, str(ex))
+        else:
+            if not task.is_set():
+                wx.CallAfter(self._word_ready, task, key, temp, None)
+
+    def _word_ready(self, task, key, temp, error):
+        if not self or self._word_task is not task:
+            return
+        self._cancel_word_task()
+        try:
+            current = self._word_request()[0]
+        except (OSError, ValueError):
+            current = None
+        if key != current:
+            self.preview.status.SetLabel("内容或设置已变化，请重新预览")
+            return
+        if error is not None:
+            self.log("Word 实际分页失败：" + error, COL_STATUS_ERR)
+            self.preview.status.SetLabel("实际分页不可用，当前为 A4 快速预览")
+            self.preview.status.SetToolTip("需安装并能启动 Microsoft Word。\n" + error)
+            return
+        self._word_cache = (key, temp)
+        if not self.busy and self.pages.GetSelection() == 0:
+            self.preview.show_pdf(Path(temp.name) / "preview.pdf")
+        else:
+            self.preview.status.SetLabel("排版完成，点击「Word 实际分页」查看")
+
+    def on_export_word(self, _evt):
+        if self.busy:
+            return
+        try:
+            key, source, markdown, opts, from_input = self._word_request()
+        except (OSError, ValueError) as ex:
+            wx.MessageBox(str(ex), "导出 Word", wx.OK | wx.ICON_ERROR)
+            return
+        cache = self._word_cache
+        if cache and cache[0] != key:
+            self._discard_word_preview()
+            self.preview.status.SetLabel("文档或模板已变化，请重新核对分页")
+            return
 
         name = Path(source).stem + " - 副本.docx" if source else _suggest_docx_name(markdown)
         with wx.FileDialog(self, "导出 Word 文档", defaultDir=self._export_dir,
@@ -1787,10 +1960,10 @@ class MainFrame(wx.Frame):
         self.preview.btn_export.SetLabel("导出中…")
         refresh = from_input and self._preview_input != markdown
         threading.Thread(target=self._export_worker,
-                         args=(dst, source, markdown, opts, from_input, refresh, self.preview.basic),
+                         args=(dst, source, markdown, opts, from_input, refresh, self.preview.basic, cache),
                          daemon=True).start()
 
-    def _export_worker(self, dst, source, markdown, opts, from_input, refresh, basic):
+    def _export_worker(self, dst, source, markdown, opts, from_input, refresh, basic, cache=None):
         def render(src):
             # 复用原始 Markdown，避免回读 DOCX 时给列表续段添加额外的项目符号。
             try:
@@ -1800,6 +1973,9 @@ class MainFrame(wx.Frame):
                 return ""
 
         error = page = None
+        if cache:
+            # 让工作线程持有临时目录，避免导出时编辑输入框导致文件被回收。
+            source = Path(cache[1].name) / "preview.docx"
         try:
             page = _export_docx(dst, source=source, markdown=markdown, pandoc=self.pandoc,
                                 opts=opts, render=render if refresh else None)
@@ -1835,6 +2011,7 @@ class MainFrame(wx.Frame):
             if wx.MessageBox("转换正在进行中，确定要退出吗？", "确认",
                              wx.YES_NO | wx.ICON_QUESTION) != wx.YES:
                 return
+        self._discard_word_preview()
         evt.Skip()
 
     # ------------------------------------------------------------ 转换逻辑 --
@@ -1874,6 +2051,7 @@ class MainFrame(wx.Frame):
 
         jobs = self._build_jobs(to_source, outdir, ref)
         self._preview_request = None
+        self._discard_word_preview()
         self._preview_input = None
         self._batch_copy_text = None
         self.preview.reset()
