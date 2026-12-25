@@ -7,8 +7,8 @@ import wx.stc as stc
 
 
 _HEADING = re.compile(rb"^ {0,3}#{1,6}[ \t]")
-_INLINE = re.compile(rb"(?<!\\)(?:\$\$.*?\$\$|\$[^$\r\n]+\$|\\\(.*?\\\)|\\\[.*?\\\]|" + b"\x60[^\x60]+\x60)")
-_FENCES = (b"\x60" * 3, b"~~~", b"$$", b"\\[")
+_INLINE = re.compile(rb"(?<!\\)(?:\$\$.*?\$\$|\$[^$\r\n]+\$|\\\(.*?\\\)|\\\[.*?\\\]|`[^`]+`)")
+_FENCES = (b"```", b"~~~", b"$$", b"\\[")
 _CLOSE = (*_FENCES[:3], b"\\]")
 
 
@@ -82,7 +82,7 @@ class MarkdownEditor(stc.StyledTextCtrl):
                 offset = len(styles)
                 styles.extend((b"\x01" if _HEADING.match(line) else b"\x00") * len(line))
                 for token in _INLINE.finditer(line):
-                    colour = b"\x03" if token[0].startswith(b"\x60") else b"\x02"
+                    colour = b"\x03" if token[0].startswith(b"`") else b"\x02"
                     styles[offset + token.start():offset + token.end()] = colour * len(token[0])
             if state != self.GetLineState(index):
                 self.SetLineState(index, state)

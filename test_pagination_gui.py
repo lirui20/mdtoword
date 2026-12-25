@@ -78,14 +78,45 @@ def run():
             a, b = left.GetScreenRect(), right.GetScreenRect()
             assert a.top == b.top, (a, b)
         assert f.input_title.GetScreenRect().height == card.title.GetScreenRect().height
+        assert f.txt_md.GetScreenRect().bottom == card.book.GetScreenRect().bottom
+        assert f.btn_md_convert.GetScreenRect().top == card.btn_export.GetScreenRect().top
+        assert f.btn_md_paste.GetRect().right < f.btn_md_convert.GetRect().left
+        assert card.next.GetRect().right < card.btn_word.GetRect().left
 
     def checks():
         yield 800
         assert not f.notice.IsShown()
         check_alignment()
+        original_size = f.GetSize()
+        source = "# 标题\n\n含 $x_1$ 的正文\n\n$$\ny=x\n$$\n\n" + "一段较长的文字" * 30
+        f.txt_md.SetValue(source)
+        yield 150
+        assert f.txt_md.GetStyleAt(0) == 1
+        assert f.txt_md.GetStyleAt(f.txt_md.PositionFromLine(2) + len("含 ".encode())) == 2
+        assert f.txt_md.GetStyleAt(f.txt_md.PositionFromLine(5)) == 2
+        assert f.txt_md.GetStyleAt(f.txt_md.PositionFromLine(8)) == 0
+        assert f.txt_md.WrapCount(8) > 1
+        assert f.txt_md.GetValue() == source
+        f.btn_md_clear._emit()
+        assert f.txt_md.IsEmpty()
+        f.txt_md.Undo()
+        assert f.txt_md.GetValue() == source
+        for width, height in [(1920,1080), (1024,700), (2560,1440), (800,600), (1024,700)]:
+            f.SetSize((width,height))
+            yield 120
+            check_alignment()
+            assert f.txt_md.GetValue() == source
         f.btn_batch._emit()
         yield 100
         assert f.pages.GetSelection() == 1
+        assert f.list.GetSize().height >= f.FromDIP(125)
+        assert not f.txt_ref.IsShownOnScreen()
+        f.btn_advanced._emit()
+        yield 100
+        assert f.txt_ref.IsShownOnScreen()
+        assert f.list.GetSize().height >= f.FromDIP(125)
+        f.btn_advanced._emit()
+        f.SetSize(original_size)
         f.btn_preview._emit()
         yield 100
         assert f.pages.GetSelection() == 0

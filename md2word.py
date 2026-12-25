@@ -207,7 +207,7 @@ class FlatButton(wx.Control):
         self._focused = False
         self._min_height = size[1] if size and size[1] > 0 else 32
         self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
-        self.SetFont(ui_font(10 if icon or segment else 9.5, bold=kind == "primary" and not segment))
+        self.SetFont(ui_font(10.5 if icon or segment else 9.5, bold=kind == "primary" and not segment))
         self._min_height = max(self.FromDIP(self._min_height), self.GetCharHeight() + 10)
         self.SetMinSize((-1, self._min_height))
         self.Bind(wx.EVT_SIZE, _resized)
@@ -226,7 +226,7 @@ class FlatButton(wx.Control):
         if self._icon in ("prev", "next"):
             return wx.Size(self._min_height, self._min_height)
         tw = self.GetTextExtent(self._label)[0]
-        return wx.Size(tw + self.FromDIP(48 if self._icon else 28), self._min_height)
+        return wx.Size(tw + self.FromDIP(54 if self._icon else 28), self._min_height)
 
     # -- 外观 --
     def _palette(self):
@@ -497,7 +497,7 @@ class TextField(wx.Panel):
 
         style = wx.BORDER_NONE
         if multiline:
-            style |= wx.TE_MULTILINE | wx.TE_RICH2 | wx.HSCROLL
+            style |= wx.TE_MULTILINE | wx.TE_RICH2 | wx.TE_WORDWRAP
         if readonly:
             style |= wx.TE_READONLY
 
@@ -1126,13 +1126,14 @@ class PreviewCard(Card):
         self.note.SetFont(ui_font(9.5))
         self.note.SetForegroundColour(T.TEXT_MUTED)
         self.note.SetMinSize((self.FromDIP(96), -1))
+        self.note.SetToolTip("A4 快速预览")
         self.btn_word = FlatButton(self, "Word 实际分页", size=(-1, T.ACTION_H))
         self.btn_word.SetToolTip("用本机 Microsoft Word 生成只读打印预览，检查实际分页")
         bottom.Add(self.prev, 0, wx.ALIGN_CENTER_VERTICAL)
         bottom.Add(self.note, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT | wx.RIGHT, 5)
         bottom.Add(self.next, 0, wx.ALIGN_CENTER_VERTICAL)
         bottom.AddStretchSpacer()
-        bottom.AddSpacer(8)
+        bottom.AddSpacer(12)
         bottom.Add(self.btn_word, 0, wx.RIGHT, 10)
         self.prev.Bind(wx.EVT_BUTTON, lambda evt: self._go(-1))
         self.next.Bind(wx.EVT_BUTTON, lambda evt: self._go(1))
@@ -1181,6 +1182,7 @@ class PreviewCard(Card):
             index, count = msg["page"], msg["count"]
             self._page_label = "第 %d / %d 页" % (index, count)
             self.note.SetLabel(self._page_label)
+            self.note.SetToolTip("A4 快速预览 · " + self._page_label)
             self.prev.Enable(index > 1)
             self.next.Enable(index < count)
         elif kind == "error":
@@ -1209,6 +1211,7 @@ class PreviewCard(Card):
         self.prev.Hide()
         self.next.Hide()
         self.note.SetLabel("Word 打印预览")
+        self.note.SetToolTip("复制可编辑公式请返回 A4 快速预览")
         self.status.SetLabel("Word 实际分页 · 打印预览")
         self.btn_word.SetLabel("返回 A4 预览")
         self.Layout()
@@ -1341,7 +1344,7 @@ class MainFrame(wx.Frame):
 
     def _build_ui(self):
         self.SetBackgroundColour(T.BG)
-        panel = wx.Panel(self)
+        panel = wx.Panel(self, style=wx.TAB_TRAVERSAL | wx.CLIP_CHILDREN)
         panel.SetBackgroundColour(T.BG)
 
         # 工具栏横跨两栏，中间留给浮动提示，切换页面不影响卡片位置。
@@ -1453,7 +1456,7 @@ class MainFrame(wx.Frame):
 
         output = wx.BoxSizer(wx.HORIZONTAL)
         output.Add(self._field_label(opt_card, "输出目录"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 10)
-        self._out_field = TextField(opt_card, hint="选择输出目录或勾选下方源文件目录")
+        self._out_field = TextField(opt_card, hint="选择输出目录，或勾选下方选项")
         self.txt_outdir = self._out_field.text
         output.Add(self._out_field, 1, wx.EXPAND | wx.RIGHT, 10)
         self.btn_outdir = FlatButton(opt_card, "浏览…", size=(78, 32))
@@ -1463,8 +1466,7 @@ class MainFrame(wx.Frame):
         grid = wx.FlexGridSizer(cols=3, vgap=10, hgap=10)
         grid.AddGrowableCol(1, 1)
         grid.Add(self._field_label(opt_card, "输入格式"), 0, wx.ALIGN_CENTER_VERTICAL)
-        self._from_field = TextField(
-            opt_card, hint="留空 = 自动识别（公式安全，默认按 markdown 处理）")
+        self._from_field = TextField(opt_card, hint="留空自动识别，默认 Markdown")
         self.txt_from = self._from_field.text
         grid.Add(self._from_field, 1, wx.EXPAND)
         grid.Add(self._blank(opt_card), 0)
@@ -1476,7 +1478,7 @@ class MainFrame(wx.Frame):
         self.btn_ref = FlatButton(opt_card, "浏览…", size=(78, 32))
         grid.Add(self.btn_ref, 0)
 
-        grid.Add(self._field_label(opt_card, "pandoc 额外参数"), 0, wx.ALIGN_CENTER_VERTICAL)
+        grid.Add(self._field_label(opt_card, "Pandoc 参数"), 0, wx.ALIGN_CENTER_VERTICAL)
         self._extra_field = TextField(opt_card, hint="可选：例如 --number-sections")
         self.txt_extra = self._extra_field.text
         grid.Add(self._extra_field, 1, wx.EXPAND)
@@ -1545,12 +1547,13 @@ class MainFrame(wx.Frame):
         batch.SetSizer(right)
         self.pages.AddPage(batch, "批量转换与设置")
         # 批量页由滚动区域承载，避免它的最小宽度挤占 Markdown 编辑区。
-        self.pages.SetMinSize((self.preview.GetBestSize().width + 10, 1))
+        self.pages.SetMinSize((self.preview.GetBestSize().width, 1))
         outer.Add(self.pages, 3, wx.EXPAND | wx.LEFT | wx.RIGHT, 12)
         root.Add(outer, 1, wx.EXPAND | wx.BOTTOM, 12)
         panel.SetSizer(root)
         self.notice = CopyNotice(panel, self.btn_preview)
-        self.SetMinClientSize((max(self.FromDIP(780), root.GetMinSize().width), self.FromDIP(460)))
+        min_width = lc.GetMinSize().width + self.preview.GetBestSize().width + 36
+        self.SetMinClientSize((max(self.FromDIP(784), min_width), self.FromDIP(460)))
         initial = self.GetSize()
         initial.DecTo(wx.Display(self).GetClientArea().GetSize())
         self.SetSize(initial)
