@@ -43,6 +43,9 @@ import wx
 import wx.dataview
 import wx.html
 import wx.html2
+import wx.stc as stc
+
+from markdown_editor import MarkdownEditor
 
 from preview import clipboard_html, preview_page, word_clipboard_layout
 from offline_webview import prepare as prepare_webview
@@ -56,37 +59,31 @@ MD_EXTS = (".md", ".markdown", ".mdown", ".mkd", ".mkdn", ".mdwn", ".mdtxt", ".m
 
 
 # --------------------------------------------------------------------------- #
-# 视觉主题：冷灰白 + 墨蓝点缀
-#
-# 设计原则：低饱和中性底色、克制的细边框、统一的字阶与留白。
-# 不使用渐变、霓虹或高饱和强调色，保持安静、耐看的工具气质。
+# 视觉主题：蓝白工作区
 # --------------------------------------------------------------------------- #
 class T:
-    """集中管理配色、圆角与内边距，便于整体微调。"""
-
-    BG          = wx.Colour(0xEC, 0xEE, 0xF1)   # 窗口底色（冷灰）
-    SURFACE     = wx.Colour(0xFF, 0xFF, 0xFF)   # 卡片
-    SURFACE_ALT = wx.Colour(0xF5, 0xF6, 0xF8)   # 次级填充
-    TRACK       = wx.Colour(0xE3, 0xE7, 0xEC)   # 进度轨道
-    BORDER      = wx.Colour(0xDB, 0xDF, 0xE4)   # 细边框
-    BORDER_HI   = wx.Colour(0xC2, 0xC9, 0xD1)   # 悬停边框
-    TEXT        = wx.Colour(0x1F, 0x26, 0x2E)   # 主文字
-    TEXT_MUTED  = wx.Colour(0x6B, 0x77, 0x85)   # 次要文字
-    ACCENT      = wx.Colour(0x2E, 0x4A, 0x62)   # 墨蓝
-    ACCENT_HI   = wx.Colour(0x25, 0x3C, 0x52)   # 墨蓝·悬停
-    ACCENT_LO   = wx.Colour(0x1B, 0x2F, 0x44)   # 墨蓝·按下
-    ACCENT_SOFT = wx.Colour(0xE8, 0xED, 0xF2)   # 墨蓝·浅底
-    DISABLED    = wx.Colour(0xB3, 0xBC, 0xC5)   # 禁用
-    FOCUS       = wx.Colour(0x54, 0x74, 0x93)   # 焦点描边
-
-    OK   = wx.Colour(0x2F, 0x6B, 0x4F)          # 成功（墨绿）
-    ERR  = wx.Colour(0xA3, 0x3A, 0x3A)          # 失败（暗红）
-    SKIP = wx.Colour(0x8A, 0x6A, 0x2F)          # 跳过（赭石）
-
-    ROW_ALT     = wx.Colour(0xF7, 0xF8, 0xFA)   # 列表交替行
-    RADIUS_CARD = 6
-    RADIUS_CTRL = 5
-    PAD         = 14                            # 卡片内边距
+    BG           = wx.Colour("#EBF2FC")
+    SURFACE      = wx.Colour("#FFFFFF")
+    SURFACE_ALT  = wx.Colour("#F4F8FF")
+    TRACK        = wx.Colour("#E2EAFA")
+    BORDER       = wx.Colour("#C6D4E7")
+    BORDER_HI    = wx.Colour("#8DACE0")
+    TEXT         = wx.Colour("#16243A")
+    TEXT_MUTED   = wx.Colour("#50647D")
+    ACCENT       = wx.Colour("#115BE1")
+    ACCENT_HI    = wx.Colour("#094FCB")
+    ACCENT_LO    = wx.Colour("#0942A6")
+    ACCENT_SOFT  = wx.Colour("#DFEBFF")
+    DISABLED     = wx.Colour("#91A3B9")
+    FOCUS        = wx.Colour("#538BF1")
+    OK           = wx.Colour("#087455")
+    ERR          = wx.Colour("#AF314D")
+    SKIP         = wx.Colour("#8A6A2F")
+    ROW_ALT      = wx.Colour("#F6F9FF")
+    RADIUS_CARD  = 10
+    RADIUS_CTRL  = 6
+    PAD          = 14
+    ACTION_H     = 36
 
 
 COL_STATUS_OK = T.OK
@@ -139,11 +136,70 @@ def mono_font(pt=9.5):
 # 自绘控件：wxPython 原生控件在 Windows 上外观陈旧且难以着色，这里用轻量的
 # 自绘实现换取统一、克制的观感。
 # --------------------------------------------------------------------------- #
-class FlatButton(wx.Control):
-    """扁平按钮。kind="primary" 为实心墨蓝，kind="secondary" 为白底细边框。"""
+def _resized(event):
+    # Windows 调整窗口时可能保留旧像素。让整个自绘表面失效，
+    # 交给消息循环合并重绘，避免在拖动过程中同步刷新 WebView。
+    event.GetEventObject().Refresh(False)
+    event.Skip()
 
-    def __init__(self, parent, label="", kind="secondary", size=(-1, 32)):
-        super().__init__(parent, style=wx.BORDER_NONE)
+
+def _draw_icon(gc, kind, x, y, size, colour):
+    """按控件当前尺寸绘制矢量线性图标。"""
+    gc.PushState()
+    gc.Translate(x, y)
+    gc.Scale(size / 20, size / 20)
+    gc.SetPen(wx.Pen(colour, 2))
+    gc.SetBrush(wx.TRANSPARENT_BRUSH)
+
+    def path(*points):
+        line = gc.CreatePath()
+        line.MoveToPoint(*points[0])
+        for point in points[1:]:
+            line.AddLineToPoint(*point)
+        gc.StrokePath(line)
+
+    if kind == "page":
+        path((3, 2), (12, 2), (17, 7), (17, 18), (3, 18), (3, 2))
+        path((12, 2), (12, 7), (17, 7))
+        path((7, 10), (13, 10))
+        path((7, 14), (13, 14))
+    elif kind == "download":
+        path((10, 2), (10, 13))
+        path((5, 8), (10, 13), (15, 8))
+        path((2, 13), (2, 18), (18, 18), (18, 13))
+    elif kind == "copy":
+        gc.DrawRoundedRectangle(2, 6, 12, 12, 2)
+        path((6, 3), (6, 2), (18, 2), (18, 14), (17, 14))
+    elif kind == "prev":
+        path((12, 4), (6, 10), (12, 16))
+    elif kind == "next":
+        path((8, 4), (14, 10), (8, 16))
+    gc.PopState()
+
+
+def _page_icon(parent):
+    size = parent.FromDIP(19)
+    bmp = wx.Bitmap(size, size)
+    dc = wx.MemoryDC(bmp)
+    dc.SetBackground(wx.Brush(T.SURFACE))
+    dc.Clear()
+    gc = wx.GraphicsContext.Create(dc)
+    _draw_icon(gc, "page", 0, 0, size, T.ACCENT)
+    del gc
+    dc.SelectObject(wx.NullBitmap)
+    return wx.StaticBitmap(parent, bitmap=bmp)
+
+
+class FlatButton(wx.Control):
+    """工具栏、翻页及主要操作共用的自绘按钮。"""
+
+    def __init__(self, parent, label="", kind="secondary", size=(-1, 32), icon=None, segment=None):
+        super().__init__(parent, style=wx.BORDER_NONE | wx.FULL_REPAINT_ON_RESIZE)
+        self._icon = icon
+        self._segment = segment
+        self.SetName(label)
+        if icon in ("prev", "next"):
+            self.SetToolTip(label)
         self._label = label
         self._kind = kind
         self._hover = False
@@ -151,8 +207,10 @@ class FlatButton(wx.Control):
         self._focused = False
         self._min_height = size[1] if size and size[1] > 0 else 32
         self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
-        self.SetFont(ui_font(9.5))
+        self.SetFont(ui_font(10 if icon or segment else 9.5, bold=kind == "primary" and not segment))
+        self._min_height = max(self.FromDIP(self._min_height), self.GetCharHeight() + 10)
         self.SetMinSize((-1, self._min_height))
+        self.Bind(wx.EVT_SIZE, _resized)
         self.SetCursor(wx.Cursor(wx.CURSOR_HAND))
         self.Bind(wx.EVT_PAINT, self._on_paint)
         self.Bind(wx.EVT_ERASE_BACKGROUND, lambda _e: None)
@@ -165,16 +223,16 @@ class FlatButton(wx.Control):
         self.Bind(wx.EVT_KILL_FOCUS, self._on_blur)
 
     def DoGetBestSize(self):
-        """按文字宽度自适应，左右各留 17px 内边距。"""
-        try:
-            tw, _th = self.GetTextExtent(self._label)
-        except Exception:
-            tw = 80
-        return wx.Size(max(tw + 34, 64), self._min_height)
+        if self._icon in ("prev", "next"):
+            return wx.Size(self._min_height, self._min_height)
+        tw = self.GetTextExtent(self._label)[0]
+        return wx.Size(tw + self.FromDIP(48 if self._icon else 28), self._min_height)
 
     # -- 外观 --
     def _palette(self):
         """返回 (底色, 文字色, 边框色)。边框为 None 表示不描边。"""
+        if self._segment and self._kind == "primary":
+            return T.ACCENT_SOFT, T.ACCENT_HI, T.FOCUS
         if not self.IsEnabled():
             if self._kind == "primary":
                 return T.DISABLED, T.SURFACE, None
@@ -202,12 +260,32 @@ class FlatButton(wx.Control):
         dc.Clear()
         w, h = self.GetClientSize()
         bg, fg, border = self._palette()
-        dc.SetBrush(wx.Brush(bg))
-        dc.SetPen(wx.Pen(border, 1) if border else wx.TRANSPARENT_PEN)
-        dc.DrawRoundedRectangle(0, 0, max(w - 1, 1), max(h - 1, 1), T.RADIUS_CTRL)
-        dc.SetFont(self.GetFont())
+        if w <= 1 or h <= 1:
+            return
+        gc = wx.GraphicsContext.Create(dc)
+        gc.SetBrush(wx.Brush(bg))
+        gc.SetPen(wx.Pen(border, 1) if border else wx.TRANSPARENT_PEN)
+        radius = self.FromDIP(T.RADIUS_CTRL)
+        extra = radius if self._segment else 0
+        gc.DrawRoundedRectangle(.5 - (extra if self._segment == "right" else 0),
+                                .5, w - 1 + extra, h - 1, radius)
+        if self._segment:
+            edge = w - .5 if self._segment == "left" else .5
+            gc.StrokeLine(edge, 1, edge, h - 1)
+        icon_only = self._icon in ("prev", "next")
+        font = self.GetFont()
+        dc.SetFont(font)
+        reserve = self.FromDIP(24) if self._icon and not icon_only else 0
+        text = "" if icon_only else wx.Control.Ellipsize(
+            self._label, dc, wx.ELLIPSIZE_END, max(1, w - reserve - 8))
+        x = (w - dc.GetTextExtent(text)[0] - reserve) // 2
+        if self._icon:
+            side = self.FromDIP(17)
+            _draw_icon(gc, self._icon, (w-side)/2 if icon_only else x, (h-side)/2, side, fg)
+        del gc
         dc.SetTextForeground(fg)
-        dc.DrawLabel(self._label, wx.Rect(0, 0, w, h), wx.ALIGN_CENTER)
+        if text:
+            dc.DrawLabel(text, wx.Rect(x + reserve, 0, w, h), wx.ALIGN_CENTER_VERTICAL)
 
     def _repaint(self):
         self.Refresh(False)
@@ -265,6 +343,7 @@ class FlatButton(wx.Control):
     # -- 兼容 wx.Button 接口 --
     def SetLabel(self, label):
         self._label = label
+        self.SetName(label)
         self.InvalidateBestSize()
         self._repaint()
 
@@ -286,6 +365,7 @@ class CopyNotice(wx.Control):
 
     def __init__(self, parent, toolbar_button):
         super().__init__(parent, style=wx.BORDER_NONE)
+        self.Bind(wx.EVT_SIZE, _resized)
         self._anchor = toolbar_button
         self.SetFont(ui_font(13, bold=True))
         self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
@@ -319,7 +399,7 @@ class CopyNotice(wx.Control):
         preferred = max(self.FromDIP(292), tw + self.FromDIP(86))
         width = max(1, min(preferred, right - gap))
         left = max(0, min((w-width)//2, right-width))
-        self.SetSize(left, 4, width, button.height + 14)
+        self.SetSize(left, max(2, button.top - 5), width, button.height + 10)
 
     def notify(self, message, ok=True):
         self._ok = ok
@@ -372,6 +452,7 @@ class Card(wx.Panel):
 
     def __init__(self, parent, radius=T.RADIUS_CARD):
         super().__init__(parent, style=wx.BORDER_NONE)
+        self.Bind(wx.EVT_SIZE, _resized)
         self._radius = radius
         self.SetBackgroundColour(T.SURFACE)
         self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
@@ -380,8 +461,8 @@ class Card(wx.Panel):
 
     def heading(self, text, style=0):
         label = wx.StaticText(self, label=text, style=style)
-        label.SetFont(ui_font(10.5, bold=True))
-        label.SetForegroundColour(T.TEXT)
+        label.SetFont(ui_font(12, bold=True))
+        label.SetForegroundColour(T.ACCENT_HI)
         return label
 
     def _on_paint(self, _evt):
@@ -391,9 +472,11 @@ class Card(wx.Panel):
         dc.SetBackground(wx.Brush(self.GetParent().GetBackgroundColour()))
         dc.Clear()
         w, h = self.GetClientSize()
-        dc.SetBrush(wx.Brush(T.SURFACE))
-        dc.SetPen(wx.Pen(T.BORDER, 1))
-        dc.DrawRoundedRectangle(0, 0, max(w - 1, 1), max(h - 1, 1), self._radius)
+        gc = wx.GraphicsContext.Create(dc)
+        gc.SetBrush(wx.Brush(T.SURFACE))
+        gc.SetPen(wx.Pen(T.BORDER, 1))
+        gc.DrawRoundedRectangle(.5, .5, max(w-1, 1), max(h-1, 1), self._radius)
+        del gc
 
 
 class TextField(wx.Panel):
@@ -402,6 +485,7 @@ class TextField(wx.Panel):
     def __init__(self, parent, multiline=False, readonly=False, mono=False,
                  hint=None):
         super().__init__(parent, style=wx.BORDER_NONE)
+        self.Bind(wx.EVT_SIZE, _resized)
         self._focused = False
         self.SetBackgroundColour(T.SURFACE)
         self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
@@ -459,6 +543,7 @@ class ProgressBar(wx.Control):
 
     def __init__(self, parent, size=(-1, 6)):
         super().__init__(parent, size=size, style=wx.BORDER_NONE)
+        self.Bind(wx.EVT_SIZE, _resized)
         self._range = 100
         self._value = 0
         self._height = size[1] if size and size[1] > 0 else 6
