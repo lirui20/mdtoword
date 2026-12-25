@@ -82,6 +82,11 @@
       first.append(r.extractContents());
       node.before(first);
       node.remove();
+      // 跨页后的第一行仍然属于原段落，不能再缩进一次。
+      if (node.matches("p")) {
+        node.style.textIndent = "0";
+        node.setAttribute("style",node.getAttribute("style").replace(/mso-char-indent-count:[^;]*;/gi,""));
+      }
       nextPage();
       area.append(node);
       occupied = false;

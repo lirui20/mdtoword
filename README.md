@@ -24,13 +24,21 @@
 | Windows | 剪贴板富文本、打开目录等按 Windows 实现；其它平台可运行但未验证 |
 | [pandoc](https://pandoc.org/installing.html) | 仅从源码运行时需要；打包版已经内置 |
 | Python 3.x + wxPython | 仅从源码运行时需要；用打包好的 exe 则不需要 |
-| WebView2 运行时 | 用于显示完整预览。不可用时自动切换到基础预览，公式显示为 TeX。 |
+| WebView2 运行时 | 轻量版使用系统 WebView2。缺少运行时时仍可转换、复制和导出，基础预览以 TeX 显示公式。 |
 
 ## 使用方式
 
 ### 直接使用打包好的 exe
 
-新版位于 `dist/A4分页版/Markdown转Word批量转换器.exe`。预览、复制和导出时自动去除 Markdown 段落分隔线，保留表格边框、公式和代码中的横线。默认表格不加底纹。程序已经内置 pandoc，目标机器无需安装 pandoc，也无需配置 PATH。
+新版位于 `dist/轻量版/Markdown转Word批量转换器.exe`。预览、复制和导出时自动去除 Markdown 段落分隔线，保留表格边框、公式和代码中的横线。默认表格不加底纹。程序已经内置 pandoc，目标机器无需安装 pandoc，也无需配置 PATH。
+
+### 轻量版
+
+将 EXE 复制到 64 位 Windows 电脑后直接打开即可。程序内置 Python 和 Pandoc，使用系统提供的 WebView2 运行时。缺少 WebView2 时自动使用基础预览，A4 分页和完整公式预览需要 WebView2。
+
+点击「转换并复制」后，窗口上方中央会显示绿色提示「转换成功，已复制到剪贴板」，约 3.5 秒后自动消失，也可以点击提前关闭。写入剪贴板失败时会用红色提示重试。直接导出 Word 只提示导出结果，不改写剪贴板。
+
+阅读 A4 快速预览、复制和导出 DOCX 均不依赖 Word。「Word 实际分页」需要桌面版 Microsoft Word。排版时仍可翻页、复制和导出，点击「取消预览」可放弃本次结果。正在执行的 Word 操作会自行结束。再次查看同一份未修改的文档时会复用打印预览。更改内容后需要重新转换。
 
 ### 直接导出 Word 文件
 
@@ -40,7 +48,7 @@
 
 浏览批量转换结果时，「导出 Word」会另存当前选中的文档。通过「复制内容」预览合并结果时，可以把合并内容导出为一份文档。
 
-直接导出和批量转换默认使用 A4 纸，左右页边距各 3.175 厘米，正文最小行距 21 磅、段后 8 磅。表格占满正文宽度，按各列内容估算列宽。独立公式保留自然行高，带编号的公式在正文区域居中，编号靠右。
+直接导出和批量转换默认使用 A4 纸，左右页边距各 3.175 厘米，正文最小行距 21 磅、段后 8 磅。正文首行缩进两个字符，包括标题后的第一段。各级标题使用黑体，标题和独立公式均无首行缩进。表格占满正文宽度，按各列内容估算列宽。独立公式保留自然行高，带编号的公式在正文区域居中，编号靠右。
 
 ### A4 分页与复制
 
@@ -66,10 +74,21 @@ python md2word.py
 ### 自行打包
 
 ```bash
-pyinstaller --noconfirm md2word.spec
+pyinstaller --noconfirm --distpath dist/轻量版 md2word.spec
 ```
 
-产物为 `dist/Markdown转Word批量转换器.exe`（单文件、无控制台、内置 pandoc）。`md2word.spec` 已排除 numpy、torch、tensorflow、PyQt、jupyter 等运行期用不到的库。
+产物为 `dist/轻量版/Markdown转Word批量转换器.exe`（单文件、无控制台、内置 pandoc）。`md2word.spec` 已排除 numpy、torch、tensorflow、PyQt、jupyter 等运行期用不到的库。
+
+### 构建离线完整版
+
+使用 64 位 Python 3.11、wxPython、pywin32 和 PyInstaller。准备一个 x64 WebView2 运行时 ZIP，根目录含 msedgewebview2.exe、msedge.dll、EBWebView 和 Locales 等运行文件。此构建使用本机 Microsoft Edge WebView2 Runtime 159.0.4402.78 的独立副本。后续发布可改用微软 [Fixed Version](https://developer.microsoft.com/microsoft-edge/webview2/) 运行时，将解压后包含 msedgewebview2.exe 的目录内容压缩为 WebView2.zip。压缩包单独保存在构建目录，不提交到 Git。
+
+```powershell
+$env:MD2WORD_RUNTIME_ZIP = (Resolve-Path '.\build\WebView2.zip').Path
+pyinstaller --noconfirm --distpath 'dist\离线完整版' --workpath 'build\offline' md2word.spec
+```
+
+独立程序支持 --self-test-webview 和 --self-test-pandoc。前者检查轻量版的系统 WebView2 或离线版的随包运行时，后者检查内置转换工具。退出码 0 表示测试通过。
 
 ## 界面说明
 

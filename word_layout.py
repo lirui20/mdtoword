@@ -54,11 +54,29 @@ def _styles(raw):
     for name, after in (("BodyText", 160), ("Compact", 40)):
         child(child(styles[name], "pPr"), "spacing", before=0, after=after,
               line=420, lineRule="atLeast")
-    for level, size in enumerate(HEADING_SIZES, 1):
-        style = styles["Heading%d" % level]
-        child(child(style, "pPr"), "spacing", before=240, after=120,
-              line=round(size * 1.5) * 20, lineRule="atLeast")
-        font(style, "Microsoft YaHei", "微软雅黑", size, "233D57", bold=True)
+    # 标题字体对中英文都生效。文档标题、目录和更深层级沿用原有字号与颜色。
+    heading_sizes = {f"Heading{i}": size for i, size in enumerate(HEADING_SIZES, 1)}
+    for name, style in styles.items():
+        if name not in ("Title", "Subtitle", "TOCHeading", "AbstractTitle") and not re.fullmatch(
+                r"Heading[1-9]", name or ""):
+            continue
+        props = child(style, "pPr")
+        if name in heading_sizes:
+            size = heading_sizes[name]
+            child(props, "spacing", before=240, after=120,
+                  line=round(size * 1.5) * 20, lineRule="atLeast")
+            font(style, "SimHei", "黑体", size, "233D57", bold=True)
+        else:
+            run = child(style, "rPr")
+            fonts = child(run, "rFonts")
+            fonts.clear()  # 清掉主题字体，否则 Word 会优先使用主题。
+            fonts.attrib.update({W+"ascii": "SimHei", W+"hAnsi": "SimHei", W+"eastAsia": "黑体"})
+            run.remove(fonts)
+            run.insert(0, fonts)
+        indent = child(props, "ind", firstLine=0, firstLineChars=0)
+        props.remove(indent)
+        props.insert(next((i for i, el in enumerate(props) if el.tag in
+                           (W+"contextualSpacing", W+"jc", W+"outlineLvl")), len(props)), indent)
     header = styles["Table"].find(W + "tblStylePr[@" + W + "type='firstRow']")
     if header is not None:
         header[:] = []
@@ -193,6 +211,15 @@ def apply_layout(files, default):
                 child(pr, "jc", val="center")
             elif pr.find(W + "numPr") is not None:
                 child(pr, "spacing", before=0, after=40, line=420, lineRule="atLeast")
+            else:
+                # BodyText 也被表格和列表样式继承。只对正文中有实际文字的段落
+                # 设置首行缩进，不给单独的数学对象或图片增加偏移。
+                style = pr.find(W + "pStyle")
+                name = style.get(W + "val") if style is not None else "Normal"
+                if name in ("FirstParagraph", "BodyText", "Normal") and any(
+                        (t.text or "").strip() for t in p.iter(W + "t")):
+                    # 字符单位为百分之一字符。480 twip 是 12 磅正文的兼容值。
+                    child(pr, "ind", firstLineChars=200, firstLine=480)
     else:
         page, margins = section.find(W + "pgSz"), section.find(W + "pgMar")
         if page is not None and margins is not None:

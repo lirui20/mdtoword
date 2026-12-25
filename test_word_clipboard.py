@@ -11,6 +11,43 @@ from preview import clipboard_html, preview_page
 
 
 class ExportTests(unittest.TestCase):
+    def test_default_typography(self):
+        from word_layout import W, M
+        headings = "\n\n".join("#" * n + " 标题" + str(n) for n in range(1, 7))
+        md = headings + ("\n\n首段文字\n\n含 $x_1$ 的正文\n\n$$x=1$$\n\n"
+                         "公式下的文字\n\n$x_1$\n\n- 列表项\n\n> 引用文字\n\n"
+                         "| 列名 | 数值 |\n|---|---|\n| 项目 | 5 |\n\n"
+                         r"$$y=x^2\tag{2-3}$$")
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "sample.md"
+            src.write_text(md, encoding="utf8")
+            lua = src.with_suffix(".lua")
+            lua.write_text(app.LUA_EQNO, encoding="utf8")
+            opts = ["-f", "markdown", "--lua-filter", str(lua)]
+            docx = src.with_suffix(".docx")
+            app._export_docx(docx, markdown=md, pandoc=app.find_pandoc(), opts=opts)
+            with zipfile.ZipFile(docx) as z:
+                body = ET.fromstring(z.read("word/document.xml")).find(W+"body")
+                styles = ET.fromstring(z.read("word/styles.xml"))
+            for n in range(1, 7):
+                h = styles.find(f"{W}style[@{W}styleId='Heading{n}']")
+                self.assertEqual(h.find(W+"rPr/"+W+"rFonts").get(W+"eastAsia"), "黑体")
+                self.assertEqual(h.find(W+"pPr/"+W+"ind").get(W+"firstLineChars"), "0")
+            indented = []
+            for p in body.iter(W+"p"):
+                indent = p.find(W+"pPr/"+W+"ind")
+                if indent is not None and indent.get(W+"firstLineChars") == "200":
+                    self.assertEqual(indent.get(W+"firstLine"), "480")
+                    indented.append("".join(t.text or "" for t in p.iter(W+"t")))
+            self.assertEqual(indented, ["首段文字", "含  的正文", "公式下的文字"])
+            self.assertEqual(len(list(body.iter(M+"oMath"))), 4)
+            html = app._run_markdown_conversion([app.find_pandoc(), str(src), *opts,
+                                                  "-t", "html", "--mathml"]).stdout
+            for page in (preview_page(html), clipboard_html(html)):
+                self.assertEqual(page.count("text-indent:2em"), 3)
+                self.assertEqual(page.count("mso-fareast-font-family:黑体"), 6)
+                self.assertNotIn("text-indent:2em", page.split("<ul")[1])
+
     def test_filename(self):
         self.assertEqual(app._suggest_docx_name("说明\n\n### 轴承/齿轮:设计"),
                          "轴承_齿轮_设计.docx")
@@ -32,7 +69,7 @@ class ExportTests(unittest.TestCase):
             with zipfile.ZipFile(dst) as z:
                 doc = ET.fromstring(z.read("word/document.xml"))
                 styles = z.read("word/styles.xml").decode()
-            self.assertIn("微软雅黑", styles)
+            self.assertIn('w:eastAsia="黑体"', styles)
             self.assertIn("233D57", styles)
             self.assertEqual(len(doc.findall(".//{*}oMath")), 4)
             self.assertEqual(len(doc.findall(".//{*}f")), 1)

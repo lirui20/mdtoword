@@ -281,6 +281,92 @@ class FlatButton(wx.Control):
         return result
 
 
+class CopyNotice(wx.Control):
+    """主窗口上方居中的轻提示，不参与布局，不改变预览大小或键盘焦点。"""
+
+    def __init__(self, parent, toolbar_button):
+        super().__init__(parent, style=wx.BORDER_NONE)
+        self._anchor = toolbar_button
+        self.SetFont(ui_font(13, bold=True))
+        self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
+        self._timer = wx.Timer(self)
+        self.Bind(wx.EVT_TIMER, lambda evt: self.dismiss(), self._timer)
+        self.Bind(wx.EVT_PAINT, self._paint)
+        self.Bind(wx.EVT_LEFT_DOWN, lambda evt: self.dismiss())
+        # 等工具栏完成布局再定位，缩放窗口时直接跟随按钮的位置。
+        toolbar_button.Bind(wx.EVT_MOVE, self._resize)
+        self._ok = True
+        self.Hide()
+
+    def AcceptsFocus(self):
+        return False
+
+    def AcceptsFocusFromKeyboard(self):
+        return False
+
+    def _resize(self, event):
+        event.Skip()
+        if self.IsShown():
+            self._position()
+
+    def _position(self):
+        # 只用预览区上方已有的工具栏空间，不覆盖输入框或预览内容。
+        w = self.GetParent().GetClientSize().width
+        button = self._anchor.GetRect()
+        gap = self.FromDIP(8)
+        right = max(1, button.left - gap)
+        tw, _ = self.GetTextExtent(self.GetLabel())
+        preferred = max(self.FromDIP(292), tw + self.FromDIP(86))
+        width = max(1, min(preferred, right - gap))
+        left = max(0, min((w-width)//2, right-width))
+        self.SetSize(left, 4, width, button.height + 14)
+
+    def notify(self, message, ok=True):
+        self._ok = ok
+        self.SetLabel(message)
+        self.SetName(message)
+        self._position()
+        self.Show()
+        self.Raise()
+        self.Refresh(False)
+        self._timer.StartOnce(3500 if ok else 4500)
+
+    def dismiss(self):
+        self._timer.Stop()
+        self.Hide()
+
+    def _paint(self, _event):
+        dc = wx.AutoBufferedPaintDC(self)
+        self._draw(dc)
+
+    def _draw(self, dc):
+        dc.SetBackground(wx.Brush(T.BG))
+        dc.Clear()
+        dc.SetFont(self.GetFont())
+        w, h = self.GetClientSize()
+        dip = self.FromDIP
+        if w < dip(80) or h < 10:
+            return
+        text = wx.Control.Ellipsize(self.GetLabel(), dc, wx.ELLIPSIZE_END, w - dip(64))
+        color = wx.Colour("#007651" if self._ok else "#B23135")
+        x = (w - dc.GetTextExtent(text)[0] - dip(36)) // 2 + dip(12)
+        y = h // 2
+        dc.SetPen(wx.TRANSPARENT_PEN)
+        dc.SetBrush(wx.Brush(color))
+        dc.DrawRoundedRectangle(0, 0, w, h, dip(8))
+        dc.SetBrush(wx.WHITE_BRUSH)
+        dc.DrawCircle(x, y, dip(12))
+        dc.SetPen(wx.Pen(color, dip(3)))
+        if self._ok:
+            dc.DrawLines([(x-dip(6), y), (x-dip(2), y+dip(4)), (x+dip(6), y-dip(5))])
+        else:
+            r = dip(4)
+            dc.DrawLine(x-r, y-r, x+r, y+r)
+            dc.DrawLine(x-r, y+r, x+r, y-r)
+        dc.SetTextForeground(wx.WHITE)
+        dc.DrawLabel(text, wx.Rect(x+dip(24), 0, w-x-dip(24), h), wx.ALIGN_CENTER_VERTICAL)
+
+
 class Card(wx.Panel):
     """白色圆角面板，用作内容分组容器。"""
 
@@ -896,6 +982,8 @@ class PreviewCard(Card):
 
         self.view = None
         self._large_page = None
+        self._view_loaded = False
+        self._pending_page = None
         self.pdf = None
         self.pdf_url = None
         self.book = wx.Simplebook(self)
@@ -963,6 +1051,11 @@ class PreviewCard(Card):
             self.view.PopupMenu(menu)
 
     def _paginate(self, _event):
+        self._view_loaded = True
+        if self._pending_page is not None:
+            page, self._pending_page = self._pending_page, None
+            self._load_page(page)
+            return
         script = Path(resource_path("pagination.js")).read_text(encoding="utf-8-sig")
         self.view.RunScriptAsync(script)
 
@@ -1061,7 +1154,14 @@ class PreviewCard(Card):
         if self.basic:
             self.view.SetPage(page)
             self.view.Scroll(0, 0)
-        elif len(page.encode("utf-8")) < 1_900_000:
+        elif self.generation > 1 and not self._view_loaded:
+            # 首次初始化可能晚于 Pandoc，先保留最新一次请求，避免被初始空页覆盖。
+            self._pending_page = page
+        else:
+            self._load_page(page)
+
+    def _load_page(self, page):
+        if len(page.encode("utf-8")) < 1_900_000:
             self.view.SetPage(page, "")
         else:
             # WebView2 的 NavigateToString 有长度上限。
@@ -1175,6 +1275,7 @@ class MainFrame(wx.Frame):
         tabs = wx.BoxSizer(wx.HORIZONTAL)
         self.btn_preview = FlatButton(panel, "格式预览", kind="primary")
         self.btn_batch = FlatButton(panel, "批量转换与设置")
+        tabs.AddStretchSpacer()
         tabs.Add(self.btn_preview, 0, wx.RIGHT, 8)
         tabs.Add(self.btn_batch)
         column.Add(tabs, 0, wx.EXPAND | wx.BOTTOM, 10)
@@ -1311,6 +1412,7 @@ class MainFrame(wx.Frame):
         column.Add(self.pages, 1, wx.EXPAND)
         outer.Add(column, 5, wx.EXPAND | wx.ALL, 12)
         panel.SetSizer(outer)
+        self.notice = CopyNotice(panel, self.btn_preview)
 
         # --- 事件绑定 ---
         self.btn_preview.Bind(wx.EVT_BUTTON, lambda evt: self._show_page(0))
@@ -1478,6 +1580,8 @@ class MainFrame(wx.Frame):
 
     def _set_busy(self, busy):
         self.busy = busy
+        if busy:
+            self.notice.dismiss()
         for w in (self.btn_add_files, self.btn_add_dir, self.btn_remove,
                   self.btn_clear, self.btn_convert, self.btn_md_convert,
                   self.btn_md_clear, self.btn_md_paste):
@@ -1696,8 +1800,10 @@ class MainFrame(wx.Frame):
         if converted_input is not None and converted_input != self.txt_md.GetValue():
             self.preview.btn_word.Disable()
         self._show_page(0)
-        if not copied:
-            wx.MessageBox("无法写入剪贴板。", "错误", wx.OK | wx.ICON_ERROR)
+        if copied:
+            self.notice.notify("转换成功，已复制到剪贴板")
+        else:
+            self.notice.notify("转换成功，复制失败，请重试", ok=False)
 
     def _copy_selection(self, rich, plain):
         """菜单与 Ctrl+C 复用同一条复制路径。只重试最近一次请求。"""
@@ -1711,10 +1817,12 @@ class MainFrame(wx.Frame):
                 return
             if self._set_clipboard_rich(rich, plain):
                 self.preview.status.SetLabel("已复制到剪贴板")
+                self.notice.notify("已复制到剪贴板")
             elif attempt < 4:
                 wx.CallLater(60 * (attempt + 1), write, attempt + 1)
             else:
                 self.preview.status.SetLabel("剪贴板正忙，请重新复制")
+                self.notice.notify("剪贴板正忙，请重新复制", ok=False)
         write()
 
     def _set_clipboard_rich(self, html_doc, plain):
@@ -1995,6 +2103,7 @@ class MainFrame(wx.Frame):
             return
         self._export_dir = str(dst.parent)
         self.log("✓ 已导出 Word 文档：" + str(dst), COL_STATUS_OK)
+        self.notice.notify("Word 文档已导出")
         status = self.preview.status
         status.SetToolTip(str(dst))
         if from_input and self.txt_md.GetValue() != markdown:
@@ -2220,6 +2329,8 @@ class MainFrame(wx.Frame):
                 self._preview_selected_file()
             if fail or skip:
                 wx.MessageBox(summary, "完成", wx.OK | wx.ICON_INFORMATION)
+            elif ok:
+                self.notice.notify("转换成功，已生成 %d 份文档" % ok)
         wx.CallAfter(_done)
 
     # ------------------------------------------------------------ 打开目录 --
@@ -2239,10 +2350,26 @@ class MainFrame(wx.Frame):
 def main():
     app = wx.App(False)
     failure = None
+    dialog = None
+    last = -1
+
+    def progress(percent):
+        nonlocal dialog, last
+        if percent == last:
+            return
+        if dialog is None:
+            dialog = wx.ProgressDialog("准备离线预览", "首次使用正在解压 WebView2，完成后自动打开。",
+                                       maximum=100, style=wx.PD_AUTO_HIDE | wx.PD_SMOOTH)
+        dialog.Update(percent)
+        last = percent
+
     try:
-        prepare_webview(resource_path(""))
+        prepare_webview(resource_path(""), progress=progress)
     except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, subprocess.SubprocessError) as ex:
         failure = str(ex)
+    finally:
+        if dialog is not None:
+            dialog.Destroy()
     frame = MainFrame()
     if failure:
         frame.log("内置 WebView2 不可用：" + failure, COL_STATUS_ERR)
@@ -2254,8 +2381,9 @@ def _self_test_webview():
     """独立验收 EXE 的运行时、脚本、数学排版和跨页表格，不接触系统剪贴板。"""
     app = wx.App(False)
     try:
-        if not prepare_webview(resource_path(""), force=True):
-            return 10
+        if os.path.isfile(resource_path("WebView2.zip")):
+            if not prepare_webview(resource_path(""), force="--auto-runtime" not in sys.argv):
+                return 10
     except Exception:
         return 11
     frame = MainFrame()
@@ -2282,7 +2410,7 @@ def _self_test_webview():
         else:
             wx.CallLater(250, check)
 
-    wx.CallLater(700, frame.preview.display, preview_page(source), "验收")
+    wx.CallAfter(frame.preview.display, preview_page(source), "验收")
     wx.CallLater(1400, check)
     wx.CallLater(20000, app.ExitMainLoop)
     app.MainLoop()

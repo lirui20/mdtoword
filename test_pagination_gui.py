@@ -73,9 +73,25 @@ def run():
 
     def checks():
         yield 800
+        assert not f.notice.IsShown()
+        preview_rect = card.GetScreenRect()
         f.txt_md.SetValue(sample())
         f.btn_md_convert._emit()
         yield from wait(lambda: not f.busy and '第' in card.note.Label)
+        assert f.notice.IsShown() and f.notice.GetLabel() == "转换成功，已复制到剪贴板"
+        assert not f.notice.AcceptsFocus() and not f.notice.CanAcceptFocusFromKeyboard()
+        assert f.notice.GetSize().height >= f.btn_preview.Size.height
+        assert f.notice.GetTextExtent(f.notice.GetLabel())[0] + f.notice.FromDIP(64) <= f.notice.Size.width
+        assert abs(f.notice.Position.x + f.notice.Size.width // 2 - f.notice.GetParent().ClientSize.width // 2) <= 1
+        assert f.notice.GetRect().bottom < f.pages.GetRect().top
+        assert f.notice.GetRect().right < f.btn_preview.GetRect().left
+        assert f.notice.GetScreenRect().bottom < f.txt_md.GetScreenRect().top
+        assert card.GetScreenRect() == preview_rect and not messages
+        yield 2550
+        assert f.notice.IsShown()
+        yield 1250
+        assert not f.notice.IsShown() and card.GetScreenRect() == preview_rect
+        print("PASS notice appeared, no focus/layout change, auto-dismiss", flush=True)
         info=js("""const q=s=>document.querySelectorAll(s);
         return [q('.sheet').length,q('thead[data-repeat]').length,q('tbody tr').length,
         [...q('.content')].filter(a=>a.scrollHeight>a.clientHeight+1).length,q('math').length]""")
@@ -94,6 +110,7 @@ def run():
         const b=[...document.querySelectorAll('#copyMenu button')];b[0].click();return b.map(x=>x.textContent)""")
         print('menu',menu,flush=True)
         yield from wait(lambda:len(copies)==2)
+        assert f.notice.GetLabel() == "已复制到剪贴板" and f.notice.IsShown()
         rich, text = copies[-1]
         assert rich.count('<table')==1 and text.count('试验编号')==1 and 'pageNo' not in rich
         assert re.findall(r'R\d{3}',text)==[f'R{i:03}' for i in range(1,97)]
@@ -141,6 +158,7 @@ def run():
         yield from wait(lambda:'第 2 ' in card.note.Label)
         card.btn_export._emit()
         yield from wait(lambda:not f.busy and dst.exists())
+        assert f.notice.GetLabel() == "Word 文档已导出" and f.notice.IsShown()
         assert card.btn_word.IsEnabled() and f._word_task
         card.btn_word._emit()
         assert not f._word_task and not f._word_cache
@@ -214,6 +232,28 @@ def run():
             });host.remove();return gaps""" % json.dumps(rich))
             print('Number positions, gap to right (px)',gaps,flush=True)
             assert all(len(row)==4 and max(map(abs,row))<1 for row in gaps)
+        original = f._set_clipboard_rich
+        f._set_clipboard_rich = lambda *_: False
+        f.btn_md_convert._emit()
+        assert not f.notice.IsShown()
+        yield from wait(lambda:not f.busy)
+        assert f.notice.IsShown() and "复制失败" in f.notice.GetLabel() and not messages
+        f._set_clipboard_rich = original
+        f.btn_md_convert._emit()
+        yield from wait(lambda:not f.busy)
+        assert f.notice.GetLabel() == "转换成功，已复制到剪贴板" and f.notice.IsShown()
+        print("PASS clipboard failure and fresh success", flush=True)
+        f.txt_md.SetValue("# 机械设计\n\n标题后的首段\n\n含 $x$ 的正文\n\n$$y=1$$\n\n" + "长段测试" * 680)
+        f.btn_md_convert._emit()
+        yield from wait(lambda: not f.busy and '第' in card.note.Label)
+        metrics = js("""const h=document.querySelector('main h1');
+            const ps=[...document.querySelectorAll('.content > p')];
+            const style=getComputedStyle(h);
+            return [style.fontFamily,style.textIndent,ps.map(p=>getComputedStyle(p).textIndent)]""")
+        print('Heading and paragraph indents',metrics,flush=True)
+        assert 'SimHei' in metrics[0] and metrics[1]=='0px'
+        assert metrics[2][:4]==['32px','32px','0px','32px']
+        assert metrics[2][4:] and all(x=='0px' for x in metrics[2][4:])
     gen=checks()
     failed=[True]
     def step():

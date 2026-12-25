@@ -3,7 +3,6 @@ import ctypes
 import hashlib
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,7 +22,7 @@ def available(loader, folder=None):
             ctypes.windll.ole32.CoTaskMemFree(version)
 
 
-def _cache(zip_path, base):
+def _cache(zip_path, base, progress=None):
     # The embedded manifest (including each file's CRC) identifies this build.
     with zipfile.ZipFile(zip_path) as archive:
         files = [f for f in archive.infolist() if not f.is_dir()]
@@ -45,13 +44,21 @@ def _cache(zip_path, base):
         with tempfile.TemporaryDirectory(dir=base, prefix="unpack-") as work:
             stage = Path(work) / "runtime"
             stage.mkdir()
+            total = sum(f.file_size for f in files)
+            written = 0
+            if progress:
+                progress(0)
             for f in files:
                 path = (stage / f.filename).resolve()
                 if not path.is_relative_to(stage.resolve()):
                     raise ValueError("内置 WebView2 路径无效")
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with archive.open(f) as src, path.open("xb") as dst:
-                    shutil.copyfileobj(src, dst, 1024 * 1024)
+                    while block := src.read(1024 * 1024):
+                        dst.write(block)
+                        written += len(block)
+                        if progress:
+                            progress(written * 99 // total)
             if sys.getwindowsversion().build < 22000:
                 # Win10: allow WebView2's AppContainer to read/execute only its own files.
                 exe = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "icacls.exe"
@@ -69,7 +76,7 @@ def _cache(zip_path, base):
         return root
 
 
-def prepare(bundle, force=False):
+def prepare(bundle, force=False, progress=None):
     """Called before any WebView2 availability check. Never install or register components."""
     archive = Path(bundle) / "WebView2.zip"
     if not archive.is_file():
@@ -80,7 +87,7 @@ def prepare(bundle, force=False):
     if not force and available(loader):
         return None
     base = Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "md2word"
-    folder = _cache(archive, base / "Runtime")
+    folder = _cache(archive, base / "Runtime", progress)
     os.environ["WEBVIEW2_BROWSER_EXECUTABLE_FOLDER"] = str(folder)
     os.environ["WEBVIEW2_USER_DATA_FOLDER"] = str(base / "OfflineProfile" / folder.name)
     if not available(loader, folder):

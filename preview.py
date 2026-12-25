@@ -9,13 +9,13 @@ import re
 # 预览页的样式表只保留画布、滚动和浏览器专用的显示细节。
 _TEXT = ("font-family:'Times New Roman',SimSun,serif;mso-fareast-font-family:宋体;"
          "font-size:12pt;color:#202b38;")
-_HEADING = ("font-family:'Microsoft YaHei UI','Microsoft YaHei',sans-serif;"
-            "mso-fareast-font-family:微软雅黑;font-weight:bold;color:#233d57;"
-            "margin:12pt 0 6pt;")
+_HEADING = ("font-family:SimHei,'黑体',sans-serif;mso-fareast-font-family:黑体;"
+            "font-weight:bold;color:#233d57;text-indent:0;margin:12pt 0 6pt;")
 # Word 的百分比行距以字体的单倍行高为基准，浏览器则以字号为基准。
 # 统一使用磅值并允许行高扩展，避免分式、根号被固定行距裁切。
 _LINE = "line-height:21pt;mso-line-height-rule:at-least;"
 _BLOCK = _TEXT + _LINE + "margin:0 0 8pt;"
+_INDENT = "text-indent:2em;mso-char-indent-count:2.0;"
 _CELL = _TEXT + "border:solid #b8c3cf .75pt;padding:4pt 7.5pt;vertical-align:middle;"
 HEADING_SIZES = (19, 15.5, 13.5, 12, 11, 10)
 _STYLES = {
@@ -36,6 +36,7 @@ _STYLES = {
 
 
 class _PreviewParser(HTMLParser):
+    non_body = frozenset(("blockquote", "figure", "figcaption", "header", "footer", "nav", "dd"))
     # 输入可以包含原始 HTML。只重建排版标签，链接及图片地址仅供剪贴板使用。
     tags = frozenset("""
         p br h1 h2 h3 h4 h5 h6 div span section article header footer nav
@@ -61,6 +62,9 @@ class _PreviewParser(HTMLParser):
         self.clipboard = clipboard
         self.tables = []
         self.list_level = 0
+        self.non_body_depth = 0
+        self.math_depth = 0
+        self.prose_style = None
 
     def handle_starttag(self, tag, attrs):
         if self.hidden:
@@ -83,18 +87,23 @@ class _PreviewParser(HTMLParser):
         attr = dict(attrs)
         if tag in ("ul", "ol"):
             self.list_level += 1
+        if tag in self.non_body:
+            self.non_body_depth += 1
         if tag == "table":
             self.tables.append("md2word-equation" in (attr.get("class") or "").split())
         style = _STYLES.get(tag, "")
         if tag == "math":
+            self.math_depth += 1
             self.parts.append(' xmlns="http://www.w3.org/1998/Math/MathML"')
         if tag == "p" and (self.list_level or self.tables):
             style = _TEXT + _LINE + "margin:0 0 2pt;"
         if tag == "p" and attr.get("class") == "md2word-display":
-            style = _TEXT + "text-align:center;margin:8pt 0;line-height:normal;"
+            style = _TEXT + "text-indent:0;text-align:center;margin:8pt 0;line-height:normal;"
             if self.list_level and not self.tables:
                 style += "margin-left:-%dpt;" % (36 * self.list_level)
             self.parts.append(' align="center"')
+        if tag == "p" and attr.get("class") == "subtitle":
+            style = _STYLES["h2"]
         if self.tables and self.tables[-1]:
             if tag == "td":
                 style = _TEXT + "border:none;padding:0;vertical-align:middle;"
@@ -119,6 +128,9 @@ class _PreviewParser(HTMLParser):
                     style += "text-align:%s;" % align[1]
             elif name == "width" and tag == "mspace" and re.fullmatch(r"-?[\d.]+em", value):
                 self.parts.append(' width="%s"' % value)
+        if tag == "p":
+            self.prose_style = (len(self.parts) if style == _BLOCK and not self.non_body_depth
+                                else None)
         if style:
             self.parts.append(' style="%s"' % style)
         self.parts.append(">")
@@ -128,6 +140,12 @@ class _PreviewParser(HTMLParser):
             if tag == self.hidden:
                 self.hidden = None
         elif tag in self.tags and tag not in ("col", "br"):
+            if tag == "p":
+                self.prose_style = None
+            if tag == "math":
+                self.math_depth = max(0, self.math_depth - 1)
+            if tag in self.non_body:
+                self.non_body_depth = max(0, self.non_body_depth - 1)
             if tag == "table" and self.tables:
                 self.tables.pop()
             if tag in ("ul", "ol"):
@@ -136,6 +154,10 @@ class _PreviewParser(HTMLParser):
 
     def handle_data(self, data):
         if not self.hidden:
+            # 仅遇到数学对象以外的正文时缩进，跳过公式内部的文字和 LaTeX 注释。
+            if self.prose_style is not None and not self.math_depth and data.strip():
+                self.parts[self.prose_style] = ' style="%s"' % (_BLOCK + _INDENT)
+                self.prose_style = None
             self.parts.append(html.escape(data, quote=False))
 
 
