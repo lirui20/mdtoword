@@ -3,7 +3,7 @@ import re
 import unicodedata
 import xml.etree.ElementTree as ET
 
-from thesis import DEFAULT, TABLES, ALIGN, bookmark
+from thesis import DEFAULT, TABLES, ALIGN, bookmark, note_paragraph
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
@@ -40,9 +40,25 @@ def _props(node, tag):
     return props
 
 
+def _latin_font(fonts, face):
+    # Word 的主题字体优先级高于 ascii / hAnsi。
+    for key in ("asciiTheme", "hAnsiTheme"):
+        fonts.attrib.pop(W+key, None)
+    fonts.set(W+"ascii", face)
+    fonts.set(W+"hAnsi", face)
+
+
 def _styles(raw, cfg):
     root = ET.fromstring(raw)
     styles = {s.get(W + "styleId"): s for s in root.findall(W + "style")}
+    for fonts in root.iter(W+"rFonts"):
+        _latin_font(fonts, cfg.latin)
+    for name, style in styles.items():
+        if re.fullmatch(r"(?:Title|Subtitle|Heading[1-9])Char", name or ""):
+            fonts = child(child(style, "rPr"), "rFonts")
+            fonts.attrib.pop(W+"eastAsiaTheme", None)
+            fonts.set(W+"eastAsia", cfg.heading)
+            _latin_font(fonts, cfg.latin)
 
     def font(style, latin, chinese, size, color, bold=False):
         run = child(style, "rPr")
@@ -64,7 +80,7 @@ def _styles(raw, cfg):
     for name in ("ImageCaption", "TableCaption", "Caption"):
         if name in styles:
             font(styles[name], cfg.latin, cfg.font, cfg.caption, colour, cfg.bold)
-    # 标题字体对中英文都生效。文档标题、目录和更深层级沿用原有字号与颜色。
+    # 标题的中文、英文分别指定字体，避免标题数字继承黑体。
     heading_sizes = {f"Heading{i}": size for i, size in enumerate(cfg.sizes, 1)}
     for name, style in styles.items():
         if name not in ("Title", "Subtitle", "TOCHeading", "AbstractTitle") and not re.fullmatch(
@@ -75,14 +91,16 @@ def _styles(raw, cfg):
             size = heading_sizes[name]
             level = int(name[7:])
             before, after = cfg.gap[level - 1] if level <= 3 else (12, 6)
-            child(props, "spacing", before=before*20, after=after*20,
+            child(props, "spacing", before=round(before*20), after=round(after*20),
                   line=line if cfg.fixed else round(size * 1.5) * 20, lineRule=rule)
-            font(style, cfg.heading, cfg.heading, size, "000000" if cfg.thesis else "233D57", bold=True)
+            if cfg.handbook:
+                child(props, "jc", val="center" if level == 1 else "left")
+            font(style, cfg.latin, cfg.heading, size, "000000" if cfg.thesis else "233D57", bold=True)
         else:
             run = child(style, "rPr")
             fonts = child(run, "rFonts")
             fonts.clear()  # 清掉主题字体，否则 Word 会优先使用主题。
-            fonts.attrib.update({W+"ascii": "SimHei", W+"hAnsi": "SimHei", W+"eastAsia": "黑体"})
+            fonts.attrib.update({W+"ascii": cfg.latin, W+"hAnsi": cfg.latin, W+"eastAsia": cfg.heading})
             run.remove(fonts)
             run.insert(0, fonts)
         indent = child(props, "ind", firstLine=0, firstLineChars=0)
@@ -149,6 +167,15 @@ def _cell_paragraph(p, pr, fmt, size, header):
         if fmt.italic:
             child(props, "i", val=1)
         child(props, "sz", val=round(size*2))
+
+
+def _small_text(p, cfg):
+    for run in p.iter(W+"r"):
+        if run.find(W+"t") is not None:
+            props = _props(run, "rPr")
+            fonts = child(props, "rFonts", eastAsia=cfg.font)
+            _latin_font(fonts, cfg.latin)
+            child(props, "sz", val=21)
 
 
 def _table(tbl, total, default, cfg):
@@ -231,7 +258,12 @@ def _table(tbl, total, default, cfg):
             child(tc, "vAlign", val="center" if equation else formats[header].vertical)
             for p in cell.findall(W + "p"):
                 pr = _props(p, "pPr")
-                child(pr, "spacing", before=0, after=0, line=420, lineRule="atLeast")
+                if default and cfg.handbook:
+                    child(pr, "spacing", before=0, after=0, line=240, lineRule="auto")
+                    if equation:
+                        _small_text(p, cfg)
+                else:
+                    child(pr, "spacing", before=0, after=0, line=420, lineRule="atLeast")
                 if equation:
                     child(pr, "ind", left=0, right=0, leftChars=0, rightChars=0, firstLine=0, firstLineChars=0)
                     child(pr, "jc", val=("left", "center", "right")[index])
@@ -328,7 +360,7 @@ def apply_layout(files, default, settings=None):
         margins = {key: round(getattr(cfg, key) * 1440 / 2.54)
                    for key in ("left", "right", "top", "bottom", "gutter")}
         child(section, "pgMar", header=850 if cfg.thesis else 720,
-              footer=850 if cfg.thesis else 720, **margins)
+              footer=992 if cfg.handbook else (850 if cfg.thesis else 720), **margins)
         total = PAGE_WIDTH - sum(margins[k] for k in ("left", "right", "gutter"))
         # Pandoc 缺少此设置时，Word 会以旧版兼容模式重新计算表格宽度。
         settings = files["word/settings.xml"]
@@ -348,19 +380,28 @@ def apply_layout(files, default, settings=None):
                 props = _props(previous, "pPr")
                 child(props, "keepNext")
                 child(props, "keepLines")
+        in_references = False
         for index, p in enumerate(body):
             if p.tag != W+"p":
                 continue
             pr = _props(p, "pPr")
             style = pr.find(W+"pStyle")
             name = style.get(W+"val") if style is not None else "Normal"
+            if cfg.handbook and name == "Heading1":
+                title = "".join("".join(p.itertext()).split())
+                in_references = title == "参考文献"
+                if title in ("参考文献", "致谢"):
+                    for run in p.iter(W+"r"):
+                        child(_props(run, "rPr"), "b", val=0)
             if index and cfg.chapter_break and name == "Heading1" and any(
                     el.tag in (W+"p", W+"tbl") for el in body[:index]):
                 child(pr, "pageBreakBefore")
             if name in ("ImageCaption", "TableCaption", "Caption"):
                 child(pr, "jc", val="center")
                 child(pr, "ind", firstLine=0, firstLineChars=0)
-                child(pr, "spacing", before=80, after=80, line=round(cfg.line*20), lineRule="atLeast")
+                child(pr, "spacing", before=80, after=80,
+                      line=240 if cfg.handbook else round(cfg.line*20),
+                      lineRule="auto" if cfg.handbook else "atLeast")
                 if name=="TableCaption":
                     child(pr, "keepNext")
                 continue
@@ -371,6 +412,18 @@ def apply_layout(files, default, settings=None):
                 child(pr, "ind", firstLine=0, firstLineChars=0)
                 child(pr, "keepNext")
                 continue
+            if cfg.handbook and name in ("FirstParagraph", "BodyText", "Normal", "Compact", "Bibliography"):
+                text = "".join(t.text or "" for t in p.iter(W+"t"))
+                if text and (in_references or note_paragraph(text)):
+                    _small_text(p, cfg)
+                    child(pr, "spacing", before=0, after=0,
+                          line=round(cfg.line*20) if in_references else 240,
+                          lineRule="exact" if in_references else "auto")
+                    if pr.find(W+"numPr") is None:
+                        indent = 2 if text.lstrip().startswith("式中") else 0
+                        child(pr, "ind", firstLineChars=indent*100, firstLine=indent*210)
+                        child(pr, "jc", val="both" if in_references else "left")
+                    continue
             if p.find(M + "oMathPara") is not None:
                 child(pr, "keepLines")
                 child(pr, "spacing", before=100, after=100, line=240, lineRule="auto")
