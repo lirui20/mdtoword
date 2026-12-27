@@ -30,9 +30,15 @@ function showTab(batch){
 }
 action('showPreview',()=>showTab(false));action('showBatch',()=>showTab(true))
 function syncScroll(){mirror.scrollTop=src.scrollTop;mirror.style.setProperty('--scroll',(src.offsetWidth-src.clientWidth)+'px')}
-function highlight(){
+// Let the native textarea paint immediately. Color the mirror in bounded batches
+// after the input event, cancelling any unfinished work on a newer edit.
+let paintTimer=0,paintEpoch=0,caretLine=0
+function highlight(defer=false){
+ const epoch=++paintEpoch
+ clearTimeout(paintTimer)
+ const text=src.value
  let inMath=false,fence=false
- mirror.innerHTML=src.value.split('\n').map((line,i)=>{
+ function lineHtml(line,i){
  const code=/^ {0,3}(\x60{3,}|~{3,})/.test(line),math=/^\s*(\$\$|\\\[|\\\])/.test(line)
  const cls=(fence||code?'code':inMath||math?'math':/^#{1,6}\s/.test(line)?'head':'')+(focusLine===i+1?' current':'')
  if(code)fence=!fence
@@ -40,14 +46,43 @@ function highlight(){
  let content=quote(line)
  if(!cls.trim())content=content.replace(/\$[^$\n]+\$|\\\(.*?\\\)|\x60[^\x60]+\x60/g,m=>'<span class="'+(m.startsWith('\x60')?'code':'math')+'">'+m+'</span>')
  return '<div data-line="'+(i+1)+'" class="'+cls+'">'+(content||'<br>')+'</div>'
- }).join('')
- syncScroll()
+
+ }
+ const deferred=text.length>0&&(defer||text.length>=8000)
+ const editor=src.parentElement
+ editor.classList.toggle('plain',deferred)
+ function render(){
+  if(epoch!==paintEpoch)return
+  const lines=text.split('\n')
+  let i=0
+  function step(){
+   if(epoch!==paintEpoch)return
+   const start=i,end=deferred?Math.min(lines.length,i+320):lines.length
+   let html=''
+   for(;i<end;i++)html+=lineHtml(lines[i],i)
+   if(!start)mirror.innerHTML=html
+   else mirror.insertAdjacentHTML('beforeend',html)
+   if(i<lines.length){paintTimer=setTimeout(step,5);return}
+   editor.classList.remove('plain')
+   if(caretLine){
+    const el=mirror.children[caretLine-1]
+    if(el&&(el.offsetTop<src.scrollTop||el.offsetTop+el.offsetHeight>src.scrollTop+src.clientHeight))
+     src.scrollTop=el.offsetTop-src.clientHeight/3
+    caretLine=0
+   }
+   syncScroll()
+  }
+  step()
+ }
+ if(deferred)paintTimer=setTimeout(render,70)
+ else render()
 }
 src.onscroll=syncScroll
 new ResizeObserver(syncScroll).observe(src)
 function mark(line){
  mirror.querySelector('.current')?.classList.remove('current')
  focusLine=line
+ if(src.parentElement.classList.contains('plain')){caretLine=line;return}
  const el=mirror.children[line-1];if(!el)return
  el.classList.add('current')
  if(el.offsetTop<src.scrollTop||el.offsetTop+el.offsetHeight>src.scrollTop+src.clientHeight)src.scrollTop=el.offsetTop-src.clientHeight/3
@@ -66,16 +101,73 @@ function reset(){
  el.innerHTML='<strong>等待转换</strong>在左侧粘贴 Markdown，点击“转换并复制”后查看排版。';viewer.append(el)
  statusBar.textContent='';by('pages').textContent='A4 快速预览';by('prev').disabled=by('next').disabled=true
 }
-function changed(){
- output=null;by('outputFiles').hidden=true;focusLine=0;highlight();invalidate()
+function changed(e){
+ output=null;by('outputFiles').hidden=true;focusLine=0;highlight(e?.inputType==='insertFromPaste');invalidate()
  if(!src.value.trim()){overrides={};reset();return}
  if(linked)queue(240);else statusBar.textContent='输入已修改，请重新转换'
 }
 src.oninput=changed
-function insert(text){
- src.focus();if(!document.execCommand('insertText',false,text)){src.setRangeText(text,src.selectionStart,src.selectionEnd,'end');changed()}
+// Programmatic textarea replacement is fast for multi-line text, but WebView2
+// doesn't put setRangeText edits on its native undo stack. Keep only paste and
+// clear boundaries. Ordinary typing, IME and their undo stay in the browser.
+const replacements=[],redone=[]
+function rememberEdit(op){
+ redone.length=0
+ replacements.push(op)
+ let chars=0
+ for(let i=replacements.length-1;i>=0;i--){
+  chars+=replacements[i].before.length+replacements[i].after.length
+  if(i<replacements.length-1&&(chars>4000000||replacements.length-i>20)){
+   replacements.splice(0,i+1);break
+  }
+ }
 }
-action('clear',()=>{src.focus();src.select();document.execCommand('delete');if(src.value)src.value='';changed()})
+function showReplacement(start,end,top){
+ const text=src.value
+ src.setSelectionRange(start,end)
+ caretLine=end!==text.length?text.slice(0,end).split('\n').length:0
+ changed({inputType:'insertFromPaste'})
+ src.scrollTop=top??(end===text.length?src.scrollHeight:src.scrollTop)
+}
+function undoReplacement(event,redo){
+ if(event.isComposing||!event.cancelable)return
+ const from=redo?redone:replacements,to=redo?replacements:redone
+ const op=from.at(-1)
+ if(!op||src.value!==(redo?op.before:op.after))return
+ event.preventDefault()
+ to.push(from.pop())
+ src.value=redo?op.after:op.before
+ if(redo)showReplacement(op.caret,op.caret)
+ else showReplacement(op.a,op.b,op.top)
+}
+src.addEventListener('keydown',e=>{
+ if(!(e.ctrlKey||e.metaKey)||e.altKey)return
+ const key=e.key.toLowerCase()
+ if(key==='z'||key==='y')undoReplacement(e,key==='y'||e.shiftKey)
+})
+src.addEventListener('beforeinput',e=>{
+ if(e.inputType==='historyUndo'||e.inputType==='historyRedo')undoReplacement(e,e.inputType==='historyRedo')
+})
+src.addEventListener('input',e=>{
+ if(!['historyUndo','historyRedo'].includes(e.inputType))redone.length=0
+})
+function insert(text,clear=false){
+ if(!clear&&!text)return
+ src.focus({preventScroll:true})
+ const before=src.value,a=src.selectionStart,b=src.selectionEnd,top=src.scrollTop
+ const value=text.replace(/\r\n?/g,'\n')
+ src.setRangeText(value,clear?0:a,clear?before.length:b,'end')
+ const caret=src.selectionEnd,after=src.value
+ if(before!==after)rememberEdit({before,after,a,b,top,caret})
+ showReplacement(caret,caret)
+}
+src.addEventListener('paste',e=>{
+ const text=e.clipboardData?.getData('text/plain')
+ if(!text||e.defaultPrevented)return
+ e.preventDefault()
+ insert(text)
+})
+action('clear',()=>insert('',true))
 action('paste',async()=>insert(await api('paste')))
 function options(){return {math:by('math').checked,format:by('format').value.trim()||'markdown',toc:by('toc').checked,template:by('template').value.trim(),extra:by('extra').value.trim(),cfg}}
 function build(text,mode,folder='',rules=overrides){

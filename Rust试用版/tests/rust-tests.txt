@@ -1,0 +1,10 @@
+
+running 5 tests
+test tests::reject_parent ... ok
+test tests::markdown_input_only ... ok
+test tests::collisions_and_skip ... ok
+test tests::bad_docx_preserves_target ... ok
+test tests::timeout_returns ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.04s
+

@@ -1,4 +1,7 @@
 #![windows_subsystem = "windows"]
+mod assets;
+mod runtime;
+
 mod engine;
 mod word;
 use engine::*;
@@ -96,9 +99,6 @@ fn plan(a: &V) -> Res<V> {
         while !used.insert(dst.to_string_lossy().to_lowercase()) {
             n += 1;
             dst = root.join(format!("{stem} ({n}).docx"));
-            if dst.exists() {
-                used.insert(dst.to_string_lossy().to_lowercase());
-            }
         }
         let overwrite = on(a, "overwrite") && n == 1;
         out.push(json!({"dst":dst,"overwrite":overwrite,"skip":dst.exists()&&!overwrite}));
@@ -177,17 +177,32 @@ fn handle(op: &str, a: V) -> Res<V> {
                 .map_err(err)?;
             Ok(V::Null)
         }
-        "init" => Ok(json!({"verify":check_mode(),"dir":scratch()})),
+        "init" => {
+            if check_mode() {
+                Ok(json!({"verify":true,"dir":scratch()}))
+            } else {
+                Ok(json!({"verify":false}))
+            }
+        }
         "fixture" if check_mode() => fixture(&a),
         _ => Err("未知请求".into()),
     }
 }
+fn test_dir() -> PathBuf {
+    std::env::var_os("MDWORD_TEST_OUT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::current_exe()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .to_owned()
+        })
+}
 fn fixture(a: &V) -> Res<V> {
     let base = scratch();
     if let Some(p) = a["exported"].as_str() {
-        let to = std::env::current_exe()
-            .unwrap()
-            .with_file_name("validation.docx");
+        let to = test_dir().join("validation.docx");
         fs::copy(p, to).map_err(err)?;
         return Ok(V::Null);
     }
@@ -195,6 +210,14 @@ fn fixture(a: &V) -> Res<V> {
         fs::create_dir_all(base.join(dir)).map_err(err)?;
         fs::write(base.join(dir).join("同名.md"), s(a, "text")).map_err(err)?;
     }
+    use base64::prelude::*;
+    let pixel=BASE64_STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=").map_err(err)?;
+    fs::write(base.join("A").join("同名 图.png"), pixel).map_err(err)?;
+    fs::write(
+        base.join("B").join("同名 图.png"),
+        include_bytes!("../ui/logo.png"),
+    )
+    .map_err(err)?;
     fs::write(base.join("样图.png"), include_bytes!("../ui/logo.png")).map_err(err)?;
     Ok(json!(base))
 }
@@ -212,24 +235,101 @@ fn ready(app: tauri::AppHandle, report: String) {
             let _ = w.set_position(tauri::LogicalPosition::new(-5000., -5000.));
         }
         let _ = w.show();
+        runtime::trace("interactive");
     } else if check_mode() {
-        let dir = std::env::current_exe()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .to_path_buf();
+        let dir = test_dir();
         let _ = fs::write(dir.join("verify.json"), report);
         app.exit(0)
     }
 }
 fn main() {
+    if let Err(e) = runtime::init() {
+        rfd::MessageDialog::new()
+            .set_title("MDWord Rust")
+            .set_description(format!("无法创建便携数据目录，请检查写入权限。{e}"))
+            .show();
+        return;
+    }
     tauri::Builder::default()
+        .setup(|app| {
+            runtime::trace("webview-start");
+            tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
+                .data_directory(runtime::root().join("WebView2"))
+                .build()?;
+            runtime::trace("webview-created");
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![api, ready])
         .build(tauri::generate_context!())
         .expect("请检查系统 WebView2")
         .run(|_, e| {
             if matches!(e, tauri::RunEvent::Exit) {
+                // Complete an in-flight extraction if the first window closes
+                // immediately. This avoids leaving a partial cache file.
+                if std::env::var_os("MDWORD_PACKAGE").is_some() {
+                    let _ = runtime::pandoc();
+                }
                 cleanup()
             }
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn collisions_and_skip() {
+        let t = tempfile::tempdir().unwrap();
+        let files =
+            json!({"items":[{"src":"AA.md"},{"src":"aa.MD"},{"src":"AA.txt"}],"dir":t.path()});
+        let a = plan(&files).unwrap();
+        for i in 0..3 {
+            assert_eq!(a[i]["skip"], false);
+            fs::write(s(&a[i], "dst"), "old").unwrap();
+        }
+        let b = plan(&files).unwrap();
+        for i in 0..3 {
+            assert_eq!(b[i]["skip"], true);
+            assert_eq!(a[i]["dst"], b[i]["dst"]);
+        }
+    }
+    #[test]
+    fn reject_parent() {
+        let t = tempfile::tempdir().unwrap();
+        assert!(plan(
+            &json!({"items":[{"src":"sample.md","rel":".."}],"tree":true,"dir":t.path()})
+        )
+        .is_err());
+    }
+    #[test]
+    fn bad_docx_preserves_target() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("bad.docx");
+        let dst = t.path().join("keep.docx");
+        fs::write(&src, "bad zip").unwrap();
+        fs::write(&dst, "old").unwrap();
+        assert!(save_copy(&src, &dst, true).is_err());
+        assert_eq!(fs::read(&dst).unwrap(), b"old");
+    }
+    #[test]
+    fn timeout_returns() {
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep 5"])
+            .creation_flags(0x08000000);
+        let start = std::time::Instant::now();
+        assert!(run(&mut cmd, String::new(), 1)
+            .unwrap_err()
+            .contains("超时"));
+        assert!(start.elapsed().as_secs() < 4);
+    }
+    #[test]
+    fn markdown_input_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("demo.md");
+        fs::write(&path, "# Hello").unwrap();
+        let r = files(&json!({"paths":[dir.path()]})).unwrap();
+        assert_eq!(r.as_array().unwrap().len(), 1);
+        assert_eq!(handle("read", json!({"src":path})).unwrap(), "# Hello");
+        assert!(handle("read", json!({"src":dir.path().join("other.exe")})).is_err());
+    }
 }

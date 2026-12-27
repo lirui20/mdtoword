@@ -218,7 +218,7 @@ window.startPreview = () => {
       });
       return {request, stop() {clearTimeout(timer); seq++;}};
     }
-    for (const box of main.querySelectorAll(':scope > div[class^="mdw-"]')) {
+    for (const box of main.querySelectorAll(':scope > :is(div,section)[class^="mdw-"]')) {
       const index = Number(box.className.slice(4));
       if (typeof blocks[index] !== "string") continue;
       box.title = "双击编辑，Ctrl + Enter 完成，Esc 撤销本次编辑";

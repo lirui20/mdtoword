@@ -42,8 +42,8 @@ td[align=center],th[align=center] {text-align:center}
 td[align=left],th[align=left] {text-align:left}
 aside {height:90vh; display:flex; flex-direction:column; justify-content:center; text-align:center;
        font:14px/2 "Microsoft YaHei UI",sans-serif; color:#647588}
-main.editing > div[class^=mdw-] {cursor:text; border-radius:4px; padding:1px 0}
-main.editing > div[class^=mdw-]:hover {outline:1px dashed #709aed; background:#f3f7ff}
+main.editing > :is(div,section)[class^=mdw-] {cursor:text; border-radius:4px; padding:1px 0}
+main.editing > :is(div,section)[class^=mdw-]:hover {outline:1px dashed #709aed; background:#f3f7ff}
 main.editing td.editable-number {position:relative; cursor:text; border-radius:4px}
 main.editing td.editable-number:hover {background:#dbeaff; color:#154cbd; outline:1px solid #9abdfb}
 main.editing td.number-edit {color:transparent; background:none}

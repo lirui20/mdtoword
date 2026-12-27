@@ -1,0 +1,42 @@
+[
+  {
+    "kind": "direct",
+    "chars": 1260,
+    "lines": 120,
+    "native": false,
+    "handler": 9,
+    "layout": 11
+  },
+  {
+    "kind": "button",
+    "chars": 1260,
+    "lines": 120,
+    "native": false,
+    "handler": 660,
+    "layout": 660
+  },
+  {
+    "kind": "direct",
+    "chars": 10080,
+    "lines": 960,
+    "native": false,
+    "handler": 27,
+    "layout": 37
+  },
+  {
+    "kind": "button",
+    "chars": 10080,
+    "lines": 960,
+    "native": false,
+    "handler": 33803,
+    "layout": 33803
+  },
+  {
+    "kind": "direct",
+    "chars": 37800,
+    "lines": 3600,
+    "native": false,
+    "handler": 72,
+    "layout": 115
+  }
+]

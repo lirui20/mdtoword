@@ -1,3 +1,4 @@
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 $ErrorActionPreference='Stop'
 $word=$null
 $doc=$null

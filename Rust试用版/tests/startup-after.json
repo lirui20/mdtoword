@@ -1,0 +1,58 @@
+[
+  {
+    "launcherExit": 2494,
+    "visible": 3080,
+    "responsive": 3081,
+    "cacheBytes": 254083674,
+    "stages": {
+      "main": 1,
+      "webview-start": 16,
+      "webview-created": 503,
+      "interactive": 570,
+      "pandoc-ready": 754
+    },
+    "outsideCache": false
+  },
+  {
+    "launcherExit": 84,
+    "visible": 582,
+    "responsive": 583,
+    "cacheBytes": 254083674,
+    "stages": {
+      "main": 0,
+      "webview-start": 13,
+      "pandoc-ready": 183,
+      "webview-created": 428,
+      "interactive": 493
+    },
+    "outsideCache": false
+  },
+  {
+    "launcherExit": 65,
+    "visible": 597,
+    "responsive": 603,
+    "cacheBytes": 254083674,
+    "stages": {
+      "main": 0,
+      "webview-start": 12,
+      "pandoc-ready": 163,
+      "webview-created": 466,
+      "interactive": 530
+    },
+    "outsideCache": false
+  },
+  {
+    "launcherExit": 77,
+    "visible": 479,
+    "responsive": 485,
+    "cacheBytes": 254083674,
+    "stages": {
+      "main": 0,
+      "webview-start": 12,
+      "pandoc-ready": 163,
+      "webview-created": 362,
+      "interactive": 410
+    },
+    "outsideCache": false
+  }
+]

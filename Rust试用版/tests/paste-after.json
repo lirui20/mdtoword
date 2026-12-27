@@ -1,0 +1,66 @@
+[
+  {
+    "kind": "direct",
+    "chars": 1260,
+    "lines": 120,
+    "native": true,
+    "handler": 0,
+    "layout": 4
+  },
+  {
+    "kind": "button",
+    "chars": 1260,
+    "lines": 120,
+    "native": true,
+    "handler": 2,
+    "layout": 2
+  },
+  {
+    "kind": "direct",
+    "chars": 10080,
+    "lines": 960,
+    "native": true,
+    "handler": 1,
+    "layout": 8
+  },
+  {
+    "kind": "button",
+    "chars": 10080,
+    "lines": 960,
+    "native": true,
+    "handler": 12,
+    "layout": 12
+  },
+  {
+    "kind": "direct",
+    "chars": 37800,
+    "lines": 3600,
+    "native": true,
+    "handler": 1,
+    "layout": 25
+  },
+  {
+    "kind": "button",
+    "chars": 37800,
+    "lines": 3600,
+    "native": true,
+    "handler": 19,
+    "layout": 19
+  },
+  {
+    "kind": "direct",
+    "chars": 100800,
+    "lines": 9600,
+    "native": true,
+    "handler": 4,
+    "layout": 68
+  },
+  {
+    "kind": "button",
+    "chars": 100800,
+    "lines": 9600,
+    "native": true,
+    "handler": 54,
+    "layout": 54
+  }
+]

@@ -22,12 +22,12 @@ pub fn s<'a>(v: &'a V, k: &str) -> &'a str {
 pub fn on(v: &V, k: &str) -> bool {
     v[k].as_bool() == Some(true)
 }
+static TMP: OnceLock<TempDir> = OnceLock::new();
 pub fn scratch() -> &'static Path {
-    static TMP: OnceLock<TempDir> = OnceLock::new();
     TMP.get_or_init(|| {
         tempfile::Builder::new()
             .prefix("mdw_rs_")
-            .tempdir()
+            .tempdir_in(crate::runtime::root().join("temp"))
             .expect("无法创建临时目录")
     })
     .path()
@@ -35,6 +35,9 @@ pub fn scratch() -> &'static Path {
 pub fn cleanup() {
     if let Ok(mut c) = MATH.lock() {
         c.take();
+    }
+    if TMP.get().is_none() {
+        return;
     }
     if let Ok(items) = fs::read_dir(scratch()) {
         for f in items.flatten() {
@@ -45,17 +48,10 @@ pub fn cleanup() {
     }
     let _ = fs::remove_dir(scratch());
 }
-fn pandoc() -> Command {
-    let exe = std::env::current_exe()
-        .unwrap()
-        .with_file_name("pandoc.exe");
-    let mut c = Command::new(if exe.exists() {
-        exe
-    } else {
-        PathBuf::from("pandoc.exe")
-    });
+fn pandoc() -> Res<Command> {
+    let mut c = Command::new(crate::runtime::pandoc()?);
     c.creation_flags(0x08000000).current_dir(scratch());
-    c
+    Ok(c)
 }
 pub fn run(c: &mut Command, text: String, secs: u64) -> Res<String> {
     let mut p = c
@@ -117,7 +113,7 @@ static MATH: Mutex<Option<Math>> = Mutex::new(None);
 pub fn math(a: &V) -> Res<V> {
     let mut g = MATH.lock().map_err(err)?;
     if g.is_none() {
-        let mut p = pandoc()
+        let mut p = pandoc()?
             .args(["lua", "-E", "-e", include_str!("math.lua")])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -203,7 +199,11 @@ pub fn save_copy(src: &Path, dst: &Path, overwrite: bool) -> Res<V> {
     })?;
     Ok(json!(dst))
 }
-fn images(html: String, roots: &[PathBuf]) -> Res<String> {
+fn images(
+    html: String,
+    roots: &[PathBuf],
+    mut archive: Option<zip::ZipArchive<fs::File>>,
+) -> Res<String> {
     let re = Regex::new(r#"(<img [^>]*?src=")([^"]+)""#).unwrap();
     let mut missing = String::new();
     let res = re
@@ -232,16 +232,35 @@ fn images(html: String, roots: &[PathBuf]) -> Res<String> {
                 "webp" => "webp",
                 _ => return "<img src=\"\"".into(),
             };
-            for root in roots {
-                let p = root.join(file);
-                if p.is_file() {
-                    if let Ok(data) = fs::read(&p) {
-                        return format!(
-                            "{}data:image/{};base64,{}\"",
-                            &c[1],
-                            mime,
-                            BASE64_STANDARD.encode(data)
-                        );
+            if let Some(doc) = archive.as_mut() {
+                if let Some(name) = src
+                    .strip_prefix("media/")
+                    .filter(|s| !s.contains(['/', '\\']))
+                {
+                    if let Ok(mut part) = doc.by_name(&format!("word/media/{name}")) {
+                        let mut bytes = Vec::new();
+                        if part.size() <= 64 * 1024 * 1024 && part.read_to_end(&mut bytes).is_ok() {
+                            return format!(
+                                "{}data:image/{};base64,{}\"",
+                                &c[1],
+                                mime,
+                                BASE64_STANDARD.encode(bytes)
+                            );
+                        }
+                    }
+                }
+            } else {
+                for root in roots {
+                    let p = root.join(file);
+                    if p.is_file() {
+                        if let Ok(data) = fs::read(&p) {
+                            return format!(
+                                "{}data:image/{};base64,{}\"",
+                                &c[1],
+                                mime,
+                                BASE64_STANDARD.encode(data)
+                            );
+                        }
                     }
                 }
             }
@@ -258,7 +277,7 @@ fn images(html: String, roots: &[PathBuf]) -> Res<String> {
 pub fn convert(a: &V) -> Res<V> {
     let mode = s(a, "mode");
     let cfg = &a["cfg"];
-    let mut cmd = pandoc();
+    let mut cmd = pandoc()?;
     let mut roots = vec![];
     for dir in [s(a, "folder"), s(cfg, "resource")] {
         if !dir.is_empty() {
@@ -273,7 +292,11 @@ pub fn convert(a: &V) -> Res<V> {
         docx(src)?;
         cmd.arg(src)
             .args(["-f", "docx", "-t", "html", "--mathml", "--wrap=none"]);
-        return Ok(json!(images(run(&mut cmd, String::new(), 60)?, &roots)?));
+        return Ok(json!(images(
+            run(&mut cmd, String::new(), 60)?,
+            &roots,
+            Some(zip::ZipArchive::new(fs::File::open(src).map_err(err)?).map_err(err)?)
+        )?));
     }
     let fmt = s(a, "format");
     let mut fmt = if fmt.is_empty() {
@@ -357,7 +380,7 @@ pub fn convert(a: &V) -> Res<V> {
     let text = s(a, "text").to_owned();
     if mode == "html" {
         cmd.args(["-t", "html5", "--mathml", "--wrap=none"]);
-        return Ok(json!(images(run(&mut cmd, text, 90)?, &roots)?));
+        return Ok(json!(images(run(&mut cmd, text, 90)?, &roots, None)?));
     }
     let custom = s(a, "template");
     if !custom.is_empty() {

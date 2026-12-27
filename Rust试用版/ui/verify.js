@@ -6,7 +6,7 @@ async function runTests(info){
  async function wait(fn){for(let i=0;i<180;i++){if(fn())return;await sleep(35)}throw Error('等待超时 '+statusBar.textContent+' '+by('toast').textContent)}
  const test=async(n,fn)=>{const t=performance.now();try{await fn();report.passed.push(n)}catch(e){report.failed.push([n,String(e),e.stack?.slice(0,290)])}report.times[n]=Math.round(performance.now()-t)}
  const run=async(id)=>{await by(id).onclick({target:by(id)})}
- const sample='# 第2章 多普勒效应\n\n由式 \\eqref{eq:fd} 得到速度。见表 \\ref{tbl:t}、\\ref{fig:plot}。\n\n$$x=1$$\n\n$$f_d=\\frac{2v_r}{\\lambda}\\label{eq:fd}$$\n\n$$y=2$$\n\n| 信噪比 | 正确率 |\n|---:|---:|\n| 5 | 95 |\n| 8 | 99 |\n\n: 检测数据 {#tbl:t}\n\n![试验图](样图.png){#fig:plot}\n\n# 第3章 计算\n\n$$z=3$$'
+ const sample='# 第2章 多普勒效应\n\n由式 \\eqref{eq:fd} 得到速度。见 \\ref{tbl:t}、\\ref{fig:plot}。\n\n$$x=1$$\n\n$$f_d=\\frac{2v_r}{\\lambda}\\label{eq:fd}$$\n\n$$y=2$$\n\n| 信噪比 | 正确率 |\n|---:|---:|\n| 5 | 95 |\n| 8 | 99 |\n\n: 检测数据 {#tbl:t}\n\n![试验图](样图.png){#fig:plot}\n\n# 第3章 计算\n\n$$z=3$$'
  const doc=()=>activeFrame.contentDocument
  const q=selector=>doc().querySelector(selector)
  const cells=()=>all('td.editable-number',doc()).map(x=>x.textContent.trim()).join(',')
@@ -15,12 +15,59 @@ async function runTests(info){
  const write=(x,v)=>{x.value=v;x.dispatchEvent(new Event('input',{bubbles:true}))}
  const set=text=>{src.value=text;changed()}
  const readyEdit=()=>!rendering&&!!activeFrame&&q('main.editing')&&!q('textarea')&&previewKey
+ await test('启动后立即转换与便携临时目录',async()=>{
+ const t=performance.now()
+ const result=await api('convert',build('# 首次转换\n\n$$x=1$$','html').args)
+ report.times.firstConversion=Math.round(performance.now()-t)
+ assert(result.includes('首次转换')&&result.includes('<math'),'启动转换失败')
+ assert(info.dir.replaceAll('\\','/').includes('/MDWordRust-Data/temp/mdw_rs_'),'临时目录未跟随程序')
+ })
+ await test('左侧批量粘贴、选区替换和撤销重做',async()=>{
+ const old='前文和后文',plain='标题\r\n$$x=1$$\r\n正文',expected='前文标题\n$$x=1$$\n正文后文'
+ set(old);src.focus();src.setSelectionRange(2,3)
+ const paste=text=>{
+ const data=new DataTransfer();data.setData('text/plain',text)
+ const e=new ClipboardEvent('paste',{clipboardData:data,cancelable:true,bubbles:true})
+ src.dispatchEvent(e);assert(e.defaultPrevented,'未接管原生粘贴')
+ }
+ const ctrl=key=>src.dispatchEvent(new KeyboardEvent('keydown',{key,ctrlKey:true,cancelable:true,bubbles:true}))
+ paste(plain)
+ assert(src.value===expected&&src.selectionStart===expected.length-2,src.value)
+ ctrl('z');assert(src.value===old&&src.selectionStart===2&&src.selectionEnd===3)
+ ctrl('y');assert(src.value===expected)
+ await run('clear');assert(src.value==='')
+ ctrl('z');assert(src.value===expected)
+ await run('clear')
+ paste('第一段\n');paste('第二段\n');ctrl('z');assert(src.value==='第一段\n');ctrl('y')
+ await wait(()=>!src.parentElement.classList.contains('plain'))
+ assert(src.value==='第一段\n第二段\n'&&mirror.children.length===3&&mirror.textContent==='第一段第二段')
+ await run('clear')
+ })
+ await test('万字与十万字粘贴、行号高亮和中断刷新',async()=>{
+ for(const n of [160,1600]){
+ const text=('# 第2章 目标估计\n\n式中速度通过 $f_d$ 得到，雷达信号处理实验数据记录。\n\n$$x=\\sqrt{1+y^2}$$\n\n').repeat(n)
+ const start=performance.now()
+ insert(text)
+ const h=src.scrollHeight
+ report.times['pasteLayout'+text.length]=Math.round(performance.now()-start)
+ assert(h>0&&src.value===text&&src.parentElement.classList.contains('plain'))
+ assert(getComputedStyle(src).color!=='rgba(0, 0, 0, 0)')
+ await wait(()=>!src.parentElement.classList.contains('plain'))
+ assert(mirror.children.length===n*6+1&&mirror.children[4].classList.contains('math'))
+ assert(Math.abs(src.scrollTop-mirror.scrollTop)<3,'左右滚动 '+src.scrollTop+' '+mirror.scrollTop)
+ await run('clear')
+ }
+ insert('内容\n'.repeat(6000));await sleep(85)
+ await run('clear');insert('新内容');await sleep(300)
+ assert(mirror.textContent==='新内容'&&src.value==='新内容','旧高亮污染新内容')
+ await run('clear')
+ })
  await test('四套预设及五个设置页',async()=>{
  await run('settings');for(let i=0;i<4;i++){preset.selectedIndex=i;preset.onchange();for(let j=0;j<5;j++)settingsTab(j);assert(draft.preset===preset.value)}
  preset.selectedIndex=1;preset.onchange();settingsTab(2);await run('apply');assert(cfg.table==='三线表')
  })
  cfg={...Object.values(config.presets)[1],resource:info.dir}
- await api('fixture',{text:'# 试验\n\n'+'$$E=mc^2$$'})
+ await api('fixture',{text:'# 试验\n\n'+'$$E=mc^2$$\n\n![图](<同名 图.png>)'})
  await test('Markdown 检查与代码块',()=>{
  const p=prepare('~~~python\n$$x$$\n~~~\n\n$$a\\tag{1}$$\n\n$$b\\tag{1}$$\n\n\\ref{missing}',cfg)
  assert(Object.values(p.series)[0].count===2&&p.issues.length===2)
@@ -31,6 +78,18 @@ async function runTests(info){
  assert(activeFrame&&lastCopySize>2000,by('toast').textContent)
  assert(q('img')?.src.startsWith('data:image/')&&q('math mfrac')&&doc().body.textContent.includes('(2.2)'))
  assert(all('table:not(.md2word-equation) td',doc()).every(x=>x.style.textAlign==='center'))
+ })
+ await test('右键复制、选区与菜单',async()=>{
+ const w=activeFrame.contentWindow;const log=[],orig=w.previewBridge.postMessage
+ w.previewBridge.postMessage=s=>log.push(JSON.parse(s))
+ try{
+ q('math').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true}))
+ const btn=s=>all('button',doc()).find(b=>b.textContent===s)
+ btn('复制 LaTeX').click();btn('复制公式').click();btn('复制全部（含公式）').click()
+ assert(log[0].text.includes('x=1')&&log[1].html.includes('math')&&log[2].html.includes('多普勒'))
+ w.getSelection().selectAllChildren(q('h1'));doc().dispatchEvent(new Event('copy',{cancelable:true}))
+ assert(log.at(-1).html.includes('多普勒'))
+ }finally{w.previewBridge.postMessage=orig}
  })
  await test('双向编辑与独立编号',async()=>{
  await run('edit');await wait(readyEdit)
@@ -53,15 +112,15 @@ async function runTests(info){
  dbl(q('table:not(.md2word-equation) td'));let t=q('textarea')
  write(t,' 55 ');key(t,'Enter',true);await sleep(80);await wait(readyEdit)
  assert(src.value.includes('| 55 |'))
- dbl(q('main.editing .mdw-0 h1'));t=q('textarea');write(t,'第2章 中文修订');key(t,'Enter',true)
+ const head=q('main.editing .mdw-0 h1');dbl(head);t=q('textarea');assert(t,'标题无法编辑');write(t,'第2章 中文修订');key(t,'Enter',true)
  await sleep(80);await wait(readyEdit);assert(src.value.startsWith('# 第2章 中文修订'))
  src.value+='\n\n左侧新增';changed();await wait(readyEdit);assert(doc().body.textContent.includes('左侧新增'))
  })
  await test('Word 导出、原生公式和回读',async()=>{
- await exportTo(dest)
+ await exportTo(dest);await api('fixture',{exported:dest})
  const html=await api('convert',{mode:'read',src:dest,cfg})
  assert(html.includes('(2.5)')&&html.includes('math')&&html.includes('data:image'),html.slice(0,210))
- await api('fixture',{exported:dest})
+ 
  })
  await test('缺图保护、输出参数校验',async()=>{
  for(const [raw,extra] of [['![图片](missing_abc.png)',''],['abc','--output=illegal.docx']]){
@@ -71,17 +130,57 @@ async function runTests(info){
  }
  assert((await api('convert',{mode:'read',src:dest,cfg})).includes('(2.5)'))
  })
+ await test('保留手写编号、章节自定义与表格样式',async()=>{
+ const raw='$$q=1\\tag{6-2}$$\n\n$$q=2$$'
+ const a=prepare(raw,{...cfg,numbering:'保留原编号'})
+ assert(a.text.includes('\\tag{6-2}'))
+ const b=prepare(raw,{...cfg,chapter_mode:'自定义章节号',chapter:9,start:3})
+ assert(b.text.includes('mdw-number="9.3"')&&b.text.includes('mdw-number="9.4"')&&!b.text.includes('\\tag'),b.text)
+ const code=formatted('<table><tr><td>1</td></tr></table>',{...cfg,cell_align:'右对齐'})
+ assert(code.includes('text-align: right'),code.slice(-320))
+ })
+ await test('自定义模板、目录、参数及另存',async()=>{
+ const dst=dir+'模板结果.docx'
+ const p=await api('convert',{...build('# 实验\n\n段落 $x^2$','docx').args,dst,template:dest,toc:true,extra:'--number-sections'})
+ const c=await api('savecopy',{src:p,dst:dir+'副本.docx'})
+ assert((await api('convert',{mode:'read',src:c,cfg})).includes('实验'))
+ })
  await test('A4 分页、长表续页',async()=>{
  linked=false;set('# 长表\n\n| 序号 | 说明 |\n|---|---|\n'+Array.from({length:96},(_,i)=>'| '+i+' | 测试 |').join('\n'))
  await run('convert');assert(all('.sheet',doc()).length>=3&&all('tbody tr',doc()).length===96&&q('thead[data-repeat]'))
  activeFrame.contentWindow.mdPager.go(1)
  })
+ await test('行内、方括号、数学围栏及章节切换',async()=>{
+ const raw='# 第三章\n\n行内 $x$ 与 \\(y\\) ，见式 \\eqref{eq:a}。\n\n$$a\\label{eq:a}$$\n\n\\[b\\]\n\n# 第4章\n\n~~~math\nc\n~~~'
+ const opt=build(raw,'html','',{}).args
+ const html=formatted(await api('convert',opt),cfg)
+ const t=document.createElement('template');t.innerHTML=html
+ const labels=all('.md2word-equation tr td:last-child',t.content).map(e=>e.textContent.trim())
+ assert(labels.join(',')==='(3.1),(3.2),(4.1)'&&all('math',t.content).length===5,labels.join()+' '+all('math',t.content).length)
+ })
  await test('批量递归、同名避让和已存在跳过',async()=>{
  files=[];await addPaths([info.dir]);assert(files.length===2)
  by('same').checked=by('tree').checked=false;by('dir').value=info.dir
  const r=await batch();assert(r.ok===2&&doneFiles[0].dst!==doneFiles[1].dst,JSON.stringify(r))
- const b=await batch();assert(b.skip>=1)
+ })
+ await test('切换批量结果及各自的同名图片',async()=>{
+ const first=q('img').src;await readOutput(1);const second=q('img').src
+ assert(first.startsWith('data:image/png')&&second.startsWith('data:image/png')&&first!==second)
+ await readOutput(0);assert(q('img').src===first)
+ const b=await batch();assert(b.skip===2)
+ })
+ await test('多目录合并与含空格图片路径',async()=>{
  await merge();assert(output.text.includes('E=mc'))
+ const imgs=all('img',doc());assert(imgs.length===2&&imgs[0].src!==imgs[1].src)
+ const dest=dir+'合并多图.docx';await exportTo(dest)
+ const result=await api('convert',{mode:'read',src:dest,cfg})
+ assert((result.match(/data:image\/png/g)||[]).length===2)
+
+ })
+ await test('递归开关、保留目录和覆盖选项',async()=>{
+ assert((await api('files',{paths:[info.dir],recursive:false})).length===0)
+ const t=await api('plan',{items:files,tree:true,dir:info.dir,overwrite:true})
+ assert(t[0].dst.endsWith('A\\同名.docx')&&t[1].dst.endsWith('B\\同名.docx')&&t[0].overwrite)
  })
  await test('批量失败重试',async()=>{
  by('same').checked=true;files[1].src=dir+'B\\失败.md'
@@ -97,6 +196,15 @@ async function runTests(info){
  for(let k=0;k<40;k++){dbl(q('td.editable-number'));const f=q('.number-input');write(f,String(k+2));key(f,'Enter');assert(all('td.editable-number',doc())[159].textContent==='('+(161+k)+')')}
  report.times.renumber=Math.round(performance.now()-start)
  assert(win===activeFrame&&src.value===text)
+ })
+ await test('公式插入、引用选择、清空与撤销编辑',async()=>{
+ await run('edit');await sleep(50);set('例子');src.focus();src.setSelectionRange(2,2)
+ const click=i=>all('#insertMenu button')[i].click()
+ click(0);await sleep(50);assert(src.value.includes('\\label{eq:1}'),src.value.slice(-90))
+ click(3);await sleep(40);qChoice()
+ function qChoice(){by('choiceList').querySelector('button').click()}
+ assert(src.value.includes('\\eqref{eq:1}'))
+ await run('clear');assert(!src.value&&!viewer.querySelector('iframe'))
  })
  await test('万字文档及导出',async()=>{
  linked=false;overrides={};set(('雷达信号处理实验数据记录。'.repeat(45)+'\n\n$$x=\\sqrt{1+y^2}$$\n\n').repeat(20))
