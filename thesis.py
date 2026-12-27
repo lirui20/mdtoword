@@ -8,6 +8,13 @@ import re
 import tempfile
 
 FONTS = ("宋体", "黑体", "楷体", "仿宋", "微软雅黑")
+# 采用中文 Word 的字号顺序。配置文件和转换器继续使用精确的磅值。
+FONT_SIZES = {
+    "初号": 42, "小初": 36, "一号": 26, "小一": 24, "二号": 22, "小二": 18,
+    "三号": 16, "小三": 15, "四号": 14, "小四": 12, "五号": 10.5, "小五": 9,
+    "六号": 7.5, "小六": 6.5, "七号": 5.5, "八号": 5,
+}
+FONT_FIELDS = ("size", "h1", "h2", "h3", "cell", "caption")
 NUMBERS = ("保留原编号", "全文连续", "按章编号")
 CHAPTERS = ("识别一级标题", "自定义章节号")
 SEPARATORS = ("点号  (3.2)", "短横线  (3-2)")
@@ -35,12 +42,12 @@ class CellFormat:
 class Layout:
     preset: str = "默认文档"
     font: str = "宋体"
-    size: float = 12
+    size: float = FONT_SIZES["小四"]
     latin: str = "Times New Roman"
     heading: str = "黑体"
-    h1: float = 19
-    h2: float = 15.5
-    h3: float = 13.5
+    h1: float = FONT_SIZES["小二"]
+    h2: float = FONT_SIZES["三号"]
+    h3: float = FONT_SIZES["四号"]
     line: float = 21
     fixed: bool = False
     body_align: str = "两端对齐"
@@ -98,16 +105,10 @@ class Layout:
         number = self.chapter if self.chapter_mode == CHAPTERS[1] else chapter or 1
         return str(number) + ("." if self.separator == SEPARATORS[0] else "-")
 
-    def table_width(self, body_twips):
-        """普通表格居中，两侧各留半个正文字宽。"""
-        return max(1, body_twips - 2 * round(self.size * 10))
-
     @property
-    def table_permille(self):
-        # Word 的 HTML 粘贴以目标版心为基准，使用千分比适配不同纸张。
-        body = 11906 - sum(round(cm * 1440 / 2.54)
-                           for cm in (self.left, self.right, self.gutter))
-        return round(1000 * self.table_width(body) / body)
+    def cell_padding_pt(self):
+        """单元格左右内边距，不改变整表宽度。三线表没有竖线，保留更多文字空间。"""
+        return 3 if self.table == TABLES[1] else 7.5
 
     def cell_format(self, header):
         align = self.header_align if header else self.cell_align
@@ -140,11 +141,12 @@ OPTIONS = dict(font=FONTS, heading=FONTS, latin=LATIN, body_align=tuple(BODY_ALI
                header_align=CELL_ALIGN, cell_align=CELL_ALIGN, cell_vertical=VERTICAL,
                header_style=TEXT_STYLES, cell_style=TEXT_STYLES,
                table=TABLES, align=ALIGN, numbering=NUMBERS, chapter_mode=CHAPTERS, separator=SEPARATORS)
-LIMITS = dict(size=(8, 26, .5), h1=(10, 36, .5), h2=(10, 32, .5), h3=(9, 26, .5),
-              indent=(0, 6, 1), line=(12, 48, .5), after=(0, 36, .5),
+FONT_RANGE = (min(FONT_SIZES.values()), max(FONT_SIZES.values()), .5)
+LIMITS = dict(indent=(0, 6, 1), line=(12, 48, .5), after=(0, 36, .5),
               top=(1, 6, .05), bottom=(1, 6, .05), left=(1, 6, .05),
-              right=(1, 6, .05), gutter=(0, 2, .1), cell=(8, 18, .5),
-              image=(10, 100, 1), caption=(8, 18, .5), start=(1, 999, 1), chapter=(1, 999, 1))
+              right=(1, 6, .05), gutter=(0, 2, .1),
+              image=(10, 100, 1), start=(1, 999, 1), chapter=(1, 999, 1))
+LIMITS.update(dict.fromkeys(FONT_FIELDS, FONT_RANGE))
 
 
 def config_path():

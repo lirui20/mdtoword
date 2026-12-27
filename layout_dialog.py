@@ -1,25 +1,26 @@
 """排版设置对话框。仅按下应用时才更新主窗口。"""
 import wx
-from thesis import PRESETS, SOURCES, OPTIONS, LIMITS, NUMBERS, CHAPTERS, Layout
+from thesis import (PRESETS, SOURCES, OPTIONS, LIMITS, NUMBERS, CHAPTERS, Layout,
+                    FONT_FIELDS, FONT_RANGE, FONT_SIZES)
 
 TABS = (
     ("正文和标题", (
-        ("font", "中文字体"), ("latin", "英文字体"), ("size", "正文字号 / 磅"), ("indent", "首行缩进 / 字符"),
+        ("font", "中文字体"), ("latin", "英文字体"), ("size", "正文字号"), ("indent", "首行缩进 / 字符"),
         ("body_align", "正文对齐"), ("after", "段后 / 磅"),
         ("line", "行距 / 磅"), ("fixed", "固定行距"),
-        ("heading", "标题字体"), ("h1", "一级标题 / 磅"), ("h2", "二级标题 / 磅"), ("h3", "三级标题 / 磅"),
+        ("heading", "标题字体"), ("h1", "一级标题字号"), ("h2", "二级标题字号"), ("h3", "三级标题字号"),
         ("chapter_break", "章节另起一页"))),
     ("页边距", (
         ("left", "左边距 / 厘米"), ("right", "右边距 / 厘米"), ("top", "上边距 / 厘米"), ("bottom", "下边距 / 厘米"),
         ("gutter", "左侧装订 / 厘米"))),
     ("表格格式", (
-        ("table", "表格样式"), ("cell", "表格字号 / 磅"),
+        ("table", "表格样式"), ("cell", "表格字号"),
         ("cell_font", "中文字体"), ("cell_latin", "英文和数字"),
         ("header_align", "表头对齐"), ("header_style", "表头字形"),
         ("cell_align", "内容对齐"), ("cell_style", "内容字形"),
         ("cell_vertical", "垂直对齐"))),
     ("图片和题注", (
-        ("align", "图片对齐"), ("image", "最大宽度 / %"), ("caption", "题注字号 / 磅"),
+        ("align", "图片对齐"), ("image", "最大宽度 / %"), ("caption", "题注字号"),
         ("bold", "题注加粗"), ("figures", "图表自动编号"), ("caption_chapters", "图表按章编号"))),
     ("公式和引用", (
         ("numbering", "编号方式"), ("start", "起始序号"),
@@ -28,7 +29,7 @@ TABS = (
 )
 
 HELP = (
-    "正文字号 12 磅对应小四，10.5 磅对应五号。关闭固定行距后，按最小行距排版。",
+    "字号与 Word 的中文字号一致。关闭固定行距后，按最小行距排版。",
     "页面使用 A4 纸。左侧装订线会占用正文宽度。",
     "表头和内容默认水平、垂直居中。选择「跟随 Markdown」可保留各列的对齐标记。表格设置不影响独立公式和公式编号。",
     "图片最大宽度按正文宽度计算。独立图片的说明文字用作图题，置于图下。表格下方空一行后输入「: 表题」，导出时表题置于表上。",
@@ -36,6 +37,45 @@ HELP = (
     "自动识别「# 第3章」或「# 第三章」。自定义章节号跨标题连续。" "\n"
     r"在公式里加 \label{eq:T}，正文用 \eqref{eq:T} 引用。图表和引用也可以通过「插入」菜单添加。",
 )
+
+
+class FontSizeChoice(wx.Choice):
+    """常用字号直接选名称，旧版非标准字号原样保留。"""
+
+    def __init__(self, parent):
+        super().__init__(parent, choices=[*FONT_SIZES, "其他字号…"])
+        self.Bind(wx.EVT_CHOICE, self._choose)
+
+    def SetValue(self, points):
+        self._points = points
+        label = next((name for name, size in FONT_SIZES.items() if size == points), None)
+        custom = self.FindString("自定义")
+        if custom != wx.NOT_FOUND:
+            self.Delete(custom)
+        if label is None:
+            label = "自定义"
+            self.Insert(label, len(FONT_SIZES))
+        self.SetStringSelection(label)
+
+    def GetValue(self):
+        return FONT_SIZES.get(self.GetStringSelection(), self._points)
+
+    def _choose(self, event):
+        if event.GetString() != "其他字号…":
+            self.SetValue(self.GetValue())
+            return
+        with wx.Dialog(self, title="自定义字号") as dialog:
+            lo, hi, step = FONT_RANGE
+            field = wx.SpinCtrlDouble(dialog, min=lo, max=hi, initial=self._points, inc=step)
+            field.SetDigits(1)
+            box = wx.BoxSizer(wx.VERTICAL)
+            box.Add(wx.StaticText(dialog, label="字号（磅）"), 0, wx.ALL, 12)
+            box.Add(field, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 12)
+            box.Add(dialog.CreateButtonSizer(wx.OK | wx.CANCEL), 0, wx.ALL, 12)
+            dialog.SetSizerAndFit(box)
+            dialog.CentreOnParent()
+            accepted = dialog.ShowModal() == wx.ID_OK
+            self.SetValue(round(field.GetValue() * 2) / 2 if accepted else self._points)
 
 
 class LayoutDialog(wx.Dialog):
@@ -67,7 +107,9 @@ class LayoutDialog(wx.Dialog):
                 grid.AddGrowableCol(col)
             for key, text in items:
                 grid.Add(wx.StaticText(tab, label=text), 0, wx.ALIGN_CENTER_VERTICAL)
-                if key in OPTIONS:
+                if key in FONT_FIELDS:
+                    control = FontSizeChoice(tab)
+                elif key in OPTIONS:
                     choices = NUMBERS[1:] if key == "numbering" else OPTIONS[key]
                     control = wx.Choice(tab, choices=list(choices))
                 elif key in LIMITS:

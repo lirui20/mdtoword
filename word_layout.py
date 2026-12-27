@@ -154,8 +154,7 @@ def _cell_paragraph(p, pr, fmt, size, header):
 def _table(tbl, total, default, cfg):
     rows = tbl.findall(W + "tr")
     equation = _numbered(rows)
-    # 编号公式借用无框表格定位，编号应贴齐正文右边界，不套用普通表格的留白。
-    limit = total if equation else cfg.table_width(total)
+    # 表格和编号公式都以扣除页边距、装订线后的正文宽度为准。
     template_table = not default and not equation
     if template_table:
         preferred = tbl.find(W+"tblPr/"+W+"tblW")
@@ -164,9 +163,8 @@ def _table(tbl, total, default, cfg):
             value = int(preferred.get(W+"w", "0"))
             if unit == "pct":
                 value = round(total * value / 5000)
-            if unit in ("pct", "dxa") and 0 < value <= limit:
+            if unit in ("pct", "dxa") and 0 < value <= total:
                 return 0  # 明确指定的窄表沿用模板
-    total = limit
     grid = tbl.findall(W + "tblGrid/" + W + "gridCol")
     if not grid or (equation and len(grid) != 3):
         return 0
@@ -194,7 +192,8 @@ def _table(tbl, total, default, cfg):
     child(props, "tblLayout", type="fixed")
     if not template_table:
         margins = child(props, "tblCellMar")
-        for edge, width in zip(("top", "left", "bottom", "right"), (80, 150, 80, 150)):
+        pad = round(cfg.cell_padding_pt * 20)
+        for edge, width in zip(("top", "left", "bottom", "right"), (80, pad, 80, pad)):
             child(margins, edge, type="dxa", w=0 if equation else width)
     for look in props.findall(W + "tblLook"):
         props.remove(look)

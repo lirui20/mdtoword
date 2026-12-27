@@ -17,10 +17,9 @@ _HEADING = ("font-family:SimHei,'黑体',sans-serif;mso-fareast-font-family:黑�
 _LINE = "line-height:21pt;mso-line-height-rule:at-least;"
 _BLOCK = _TEXT + _LINE + "margin:0 0 8pt;"
 _INDENT = "text-indent:2em;mso-char-indent-count:2.0;"
-HEADING_SIZES = (19, 15.5, 13.5, 12, 11, 10)
 _STYLES = {
     **{"h%d" % i: _HEADING + "font-size:%spt;line-height:%dpt;" % (size, round(size * 1.5))
-       for i, size in enumerate(HEADING_SIZES, 1)},
+       for i, size in enumerate(DEFAULT.sizes, 1)},
     "p": _BLOCK,
     "li": _TEXT + _LINE + "margin:0 0 2pt;",
     "ul": "margin:0 0 8pt;padding-left:36pt;",
@@ -32,16 +31,10 @@ _STYLES = {
 }
 
 
-def _table_style(permille):
-    percent = f"{permille / 10:g}%"
-    style = (f"width:{percent};mso-width-percent:{permille};"
-             "margin:8pt auto;border-collapse:collapse;table-layout:fixed;"
-             "mso-table-layout-alt:fixed;mso-table-lspace:0pt;mso-table-rspace:0pt;")
-    return percent, style
-
-
-# 公式的左右占位列等宽，整行与正文同宽，编号贴齐右边界。
-_EQUATION_TABLE = _table_style(1000)
+# 使用相对宽度，复制到不同页边距的 Word 文档后仍与正文同宽。
+_TABLE_STYLE = ("width:100%;mso-width-percent:1000;"
+                "margin:8pt auto;border-collapse:collapse;table-layout:fixed;"
+                "mso-table-layout-alt:fixed;mso-table-lspace:0pt;mso-table-rspace:0pt;")
 
 
 class _PreviewParser(HTMLParser):
@@ -69,15 +62,18 @@ class _PreviewParser(HTMLParser):
         self.cfg = settings
         self.parts = []
         self.styles = dict(_STYLES)
-        self.ordinary_table = _table_style(settings.table_permille)
+        self.styles["table"] = _TABLE_STYLE
         self.block = _BLOCK
         self.indent = _INDENT
         self.cells = []
         self.formats = {key: settings.cell_format(key == "th") for key in ("th", "td")}
         self.first_heading = True
         c = settings
+        font = f"font-family:'{c.latin}','{c.font}',serif;mso-fareast-font-family:{c.font};"
+        for tag in ("caption", "figcaption"):
+            self.styles[tag] = (font + f"font-size:{c.caption}pt;font-weight:{700 if c.bold else 400};"
+                                "text-align:center;text-indent:0;margin:4pt 0;")
         if c != DEFAULT:
-            font = f"font-family:'{c.latin}','{c.font}',serif;mso-fareast-font-family:{c.font};"
             text = font + f"font-size:{c.size}pt;color:#111;"
             rule = "exactly" if c.fixed else "at-least"
             self.block = text + f"line-height:{c.line}pt;mso-line-height-rule:{rule};margin:0 0 {c.after}pt;"
@@ -88,9 +84,6 @@ class _PreviewParser(HTMLParser):
                 self.styles[f"h{index+1}"] = (f"font-family:'{c.heading}';font-size:{size}pt;"
                     f"font-weight:bold;margin:{before}pt 0 {after}pt;text-indent:0;"
                     f"line-height:{c.line if c.fixed else round(size*1.5)}pt;color:#111;")
-            for tag in ("caption", "figcaption"):
-                self.styles[tag] = (font + f"font-size:{c.caption}pt;font-weight:{700 if c.bold else 400};"
-                                    "text-align:center;text-indent:0;margin:4pt 0;")
             self.styles["figure"] = "margin:8pt 0;text-align:" + ("center","left","right")[ALIGN.index(c.align)] + ";"
 
         self.hidden = None
@@ -130,8 +123,7 @@ class _PreviewParser(HTMLParser):
         if tag == "table":
             equation = "md2word-equation" in (attr.get("class") or "").split()
             self.tables.append(equation)
-            percent, style = _EQUATION_TABLE if equation else self.ordinary_table
-            self.parts.append(f' width="{percent}" align="center" cellspacing="0"')
+            self.parts.append(' width="100%" align="center" cellspacing="0"')
         if tag == "h1":
             if self.cfg.chapter_break and not self.first_heading:
                 style += "page-break-before:always;"
@@ -153,7 +145,7 @@ class _PreviewParser(HTMLParser):
                     f"font-size:{self.cfg.cell}pt;font-weight:{'bold' if fmt.bold else 'normal'};"
                     f"font-style:{'italic' if fmt.italic else 'normal'};text-align:{align};text-indent:0;")
             self.cells.append((align, font))
-            style = font + f"vertical-align:{vertical};padding:4pt 7.5pt;"
+            style = font + f"vertical-align:{vertical};padding:4pt {self.cfg.cell_padding_pt}pt;"
             if self.cfg.table == TABLES[0]:
                 style += "border:solid #b8c3cf .75pt;"
             elif self.cfg.table == TABLES[1] and tag == "th":
@@ -400,7 +392,6 @@ def word_clipboard_layout(document):
         # 与导出的 8 / 84 / 8 三列等比。Word 可能忽略 colgroup，
         # 还会为裸文本套用默认段落，因此同时指定 td 和 p 的对齐方式。
         cells = []
-        percent, style = _EQUATION_TABLE
         widths = (8, 84, 8)
         for width, align, content in zip(widths, ('left', 'center', 'right'),
                                          ('&#160;', match['math'], match['number'])):
@@ -413,8 +404,8 @@ def word_clipboard_layout(document):
                 f'line-height:normal;text-align:{align};{nowrap}">{content}</p></td>')
         cols = ''.join(f'<col width="{w}%" style="width:{w}%;">' for w in widths)
         return (
-            f'<table class="md2word-equation" width="{percent}" align="center" border="0" '
-            f'cellpadding="0" cellspacing="0" style="{style}border:none;'
+            '<table class="md2word-equation" width="100%" align="center" border="0" '
+            f'cellpadding="0" cellspacing="0" style="{_TABLE_STYLE}border:none;'
             'mso-padding-alt:0cm 0cm 0cm 0cm;"><colgroup>' + cols + '</colgroup>'
             '<tbody><tr style="page-break-inside:avoid;">' + ''.join(cells) +
             '</tr></tbody></table>')

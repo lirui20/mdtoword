@@ -92,6 +92,10 @@ class EditingTests(unittest.TestCase):
             cfg = dataclasses.replace(GRAD, size=12.0, line=21.5, resource=tmp)
             thesis.save_layout(cfg)
             self.assertEqual(cfg, thesis.load_layout())
+            for size in thesis.FONT_SIZES.values():
+                custom = dataclasses.replace(cfg, **dict.fromkeys(thesis.FONT_FIELDS, size))
+                thesis.save_layout(custom)
+                self.assertEqual(custom, thesis.load_layout())
             thesis.config_path().write_bytes(b'{"size":100}')
             self.assertEqual(thesis.DEFAULT, thesis.load_layout())
 
@@ -212,6 +216,32 @@ class ConversionTests(unittest.TestCase):
     def export(self, text):
         app._export_docx(self.dst, markdown=text, pandoc=self.pandoc, opts=self.opts)
 
+    def test_named_sizes_in_preview_clipboard_and_word(self):
+        from preview import preview_page
+        source = ("# 标题\n\n## 二级\n\n### 三级\n\n正文文本\n\n"
+                  "| 项目 | 数值 |\n|---|---|\n| 功率 | 15 |\n\n: 表格题注")
+        raw = ("<h1>标题</h1><h2>二级</h2><h3>三级</h3><p>正文文本</p>"
+               "<table><caption>表格题注</caption><tr><td>功率</td></tr></table>"
+               "<figure><figcaption>图片题注</figcaption></figure>")
+        named = dict(zip(thesis.FONT_FIELDS, ("小三", "二号", "小二", "三号", "五号", "小五")))
+        custom = dataclasses.replace(thesis.DEFAULT, **{k:thesis.FONT_SIZES[v] for k,v in named.items()})
+        for layout, sizes in ((thesis.DEFAULT, (12,18,16,14,12,10.5)), (custom, (15,22,18,16,10.5,9))):
+            self.opts.layout = layout
+            self.export(source)
+            with ZipFile(self.dst) as z:
+                doc = ET.fromstring(z.read("word/document.xml"))
+                styles = ET.fromstring(z.read("word/styles.xml"))
+            for name, size in zip(("Normal","Heading1","Heading2","Heading3","TableCaption"),
+                                  (*sizes[:4],sizes[5])):
+                style = styles.find(f"{W}style[@{W}styleId='{name}']")
+                self.assertEqual(style.find(W+"rPr/"+W+"sz").get(W+"val"), str(int(size*2)))
+            cell = next(doc.iter(W+"tc"))
+            self.assertEqual(next(cell.iter(W+"sz")).get(W+"val"), str(int(sizes[4]*2)))
+            rich = app._build_cf_html(app.clipboard_html(raw, layout)).decode("utf8")
+            for html in (preview_page(raw, settings=layout), rich):
+                for tag, size in zip(("p","h1","h2","h3","td","caption","figcaption"), (*sizes,sizes[5])):
+                    self.assertIn(f"font-size:{size}pt;", re.search(fr"<{tag}\b[^>]*>", html)[0])
+
     def test_radar_table_and_equation(self):
         self.opts.layout = list(thesis.PRESETS.values())[1]
         self.export(RADAR.replace("。", r"，见式 \eqref{eq:rad}。").replace("}$$", r"}\label{eq:rad}$$"))
@@ -226,6 +256,26 @@ class ConversionTests(unittest.TestCase):
         html = app._build_cf_html(app.clipboard_html(raw.stdout, self.opts.layout)).decode()
         self.assertEqual(41, html.count('<p align="center"'))  # 40 个普通单元格和一条公式
         self.assertEqual(1, html.count('<p align="right"'))
+
+    def test_three_line_table_fits_text_area(self):
+        self.opts.layout = dataclasses.replace(thesis.DEFAULT, table=thesis.TABLES[1],
+                                               left=2.5, right=2, gutter=1)
+        self.export("| 参数 | 符号 | 设定值 | 用途 |\n|---|---|---|---|\n"
+                    "| 接近方向径向速度 | $v_r$ | 15 m/s | 用于多普勒计算 |")
+        with ZipFile(self.dst) as z:
+            root = ET.fromstring(z.read("word/document.xml"))
+        section = root.find(".//"+W+"sectPr")
+        margins = section.find(W+"pgMar")
+        width = int(section.find(W+"pgSz").get(W+"w")) - sum(
+            int(margins.get(W+k)) for k in ("left", "right", "gutter"))
+        table = next(root.iter(W+"tbl"))
+        props = table.find(W+"tblPr")
+        self.assertEqual(int(props.find(W+"tblW").get(W+"w")), width)
+        grid = [int(col.get(W+"w")) for col in table.iter(W+"gridCol")]
+        self.assertEqual(sum(grid), width)
+        for edge in ("left", "right"):
+            self.assertEqual(props.find(W+"tblCellMar/"+W+edge).get(W+"w"), "60")
+        self.assertGreaterEqual(grid[0], 8 * 12 * 20 + 120)
 
     def test_table_styles(self):
         self.opts.layout = dataclasses.replace(thesis.DEFAULT, cell_font="黑体", cell_latin="Arial",

@@ -176,8 +176,7 @@ def run():
           const r=t.getBoundingClientRect(), area=t.closest('.content').getBoundingClientRect();
           return [(r.left-area.left)/area.width,(area.right-r.right)/area.width];
         })""")
-        expected=(1000-DEFAULT.table_permille)/2000
-        assert edges and all(abs(gap-expected)<.003 for pair in edges for gap in pair), edges
+        assert edges and all(abs(gap)<.001 for pair in edges for gap in pair), edges
         assert card.next.IsEnabled()
         card.next._emit()
         yield from wait(lambda: '第 2 ' in card.note.Label)
@@ -335,6 +334,30 @@ def run():
         yield from wait(lambda:not f.busy)
         assert f.notice.GetLabel() == "转换成功，已复制到剪贴板" and f.notice.IsShown()
         print("PASS clipboard failure and fresh success", flush=True)
+        # 用正文的实际段落框核对三线表边界，单独检查短中文参数不会只剩一个字换行。
+        from dataclasses import replace
+        from thesis import TABLES
+        f.layout = replace(DEFAULT, table=TABLES[1])
+        f.txt_md.SetValue("| 参数 | 符号 | 设定值 | 用途 |\n|---|---|---|---|\n"
+                          "| 接近方向径向速度 | $v_r$ | 15 m/s | 用于多普勒计算 |\n\n"
+                          + "在这组参数下，一次发射只持续一微秒，下一次发射在三百五十微秒后开始。" * 3)
+        n = len(copies)
+        f.btn_md_convert._emit()
+        yield from wait(lambda:not f.busy and '第' in card.note.Label and len(copies)>n)
+        edges=js("""const measure=root=>{
+            const table=root.querySelector('table'), p=root.querySelector('p[align=justify]');
+            const rect=table.getBoundingClientRect(), body=p.getBoundingClientRect();
+            const text=document.createRange(); text.selectNodeContents(table.querySelector('tbody td p') || table.querySelector('tbody td'));
+            return [rect.left-body.left,rect.right-body.right,new Set([...text.getClientRects()].map(r=>r.top)).size];
+        };
+        const host=document.createElement('div');document.body.append(host);
+        const root=host.attachShadow({mode:'open'});root.innerHTML=%s;
+        const values=[measure(document.querySelector('main'))];
+        for (const w of [554,720]) {host.style.width=w+'px'; values.push(measure(root));}
+        host.remove(); return values;""" % json.dumps(copies[-1][0]))
+        print("Three-line table vs body: left, right (px), first cell lines", edges, flush=True)
+        assert all(abs(a)<1 and abs(b)<1 and lines==1 for a,b,lines in edges), edges
+        f.layout = DEFAULT
         f.txt_md.SetValue("# 机械设计\n\n标题后的首段\n\n含 $x$ 的正文\n\n$$y=1$$\n\n" + "长段测试" * 680)
         f.btn_md_convert._emit()
         yield from wait(lambda: not f.busy and '第' in card.note.Label)
@@ -350,8 +373,21 @@ def run():
         assert metrics[3][2] == "center"
         assert all(a == "justify" for i,a in enumerate(metrics[3]) if i != 2)
         from layout_dialog import LayoutDialog
-        from thesis import PRESETS
+        from thesis import PRESETS, FONT_FIELDS, FONT_SIZES
         with LayoutDialog(f, f.layout) as dlg:
+            dlg.set_layout(DEFAULT)
+            assert [dlg.fields[k].GetStringSelection() for k in FONT_FIELDS] == [
+                "小四", "小二", "三号", "四号", "小四", "五号"]
+            for label, points in FONT_SIZES.items():
+                for key in FONT_FIELDS:
+                    assert dlg.fields[key].SetStringSelection(label)
+                result = dlg.result()
+                assert all(getattr(result, key) == points for key in FONT_FIELDS)
+            old = replace(DEFAULT, h1=19, h2=15.5, h3=13.5)
+            dlg.set_layout(old)
+            assert dlg.fields["h1"].GetStringSelection() == "自定义"
+            assert dlg.result() == old
+            print("PASS Chinese font sizes, 6 fields, 16 names and legacy sizes", flush=True)
             for layout in PRESETS.values():
                 dlg.set_layout(layout)
                 assert dlg.result() == layout, dlg.result()

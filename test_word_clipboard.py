@@ -112,8 +112,7 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(width, 8306)
             for tbl in (table, equation):
                 grid = [int(c.get(w + "w")) for c in tbl.findall(".//{*}gridCol")]
-                # 普通表格两侧各内收 6 磅，公式编号贴齐版心右端。
-                self.assertEqual(sum(grid), width if tbl is equation else width - 240)
+                self.assertEqual(sum(grid), width)
                 props = tbl.find(w+"tblPr")
                 self.assertEqual(int(props.find(w+"tblW").get(w+"w")), sum(grid))
                 self.assertEqual(props.find(w+"jc").get(w+"val"), "center")
@@ -143,7 +142,7 @@ class ExportTests(unittest.TestCase):
 
 
 class ClipboardTests(unittest.TestCase):
-    def test_number_uses_body_width_without_widening_ordinary_table(self):
+    def test_table_and_number_use_body_width(self):
         from dataclasses import replace
         from thesis import DEFAULT, PRESETS
         source = ('<p>正文示例</p><table><tbody><tr><td>测试</td><td>42</td></tr></tbody></table>'
@@ -151,16 +150,13 @@ class ClipboardTests(unittest.TestCase):
                   '<td>(2-13)</td></tr></table>')
         for cfg in [*PRESETS.values(), replace(DEFAULT, size=14, left=2.5, right=2, gutter=1)]:
             with self.subTest(preset=cfg.preset, size=cfg.size):
-                avail=11906-sum(round(cm*1440/2.54) for cm in (cfg.left,cfg.right,cfg.gutter))
-                width=avail-round(cfg.size*20)
-                fraction=round(1000*width/avail)
                 rich=app._build_cf_html(clipboard_html(source,cfg)).decode('utf8')
                 for data in (rich,preview_page(source,settings=cfg)):
                     tables=re.findall(r'<table\b[^>]*>',data)
                     self.assertEqual(len(tables),2)
-                    for tag, ratio in zip(tables, (fraction, 1000)):
-                        self.assertIn(f'width="{ratio/10:g}%"',tag)
-                        self.assertIn(f'mso-width-percent:{ratio};',tag)
+                    for tag in tables:
+                        self.assertIn('width="100%"',tag)
+                        self.assertIn('mso-width-percent:1000;',tag)
                         self.assertIn('align="center"',tag)
                         self.assertIn('table-layout:fixed;',tag)
                 self.assertEqual(rich.count('>(2-13)</p>'),1)
