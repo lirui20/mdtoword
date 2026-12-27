@@ -5,8 +5,10 @@ from thesis import PRESETS, SOURCES, OPTIONS, LIMITS, NUMBERS, CHAPTERS, Layout
 TABS = (
     ("正文和标题", (
         ("font", "中文字体"), ("latin", "英文字体"), ("size", "正文字号 / 磅"), ("indent", "首行缩进 / 字符"),
-        ("line", "行距 / 磅"), ("after", "段后 / 磅"), ("fixed", "固定行距"), ("chapter_break", "章节另起一页"),
-        ("heading", "标题字体"), ("h1", "一级标题 / 磅"), ("h2", "二级标题 / 磅"), ("h3", "三级标题 / 磅"))),
+        ("body_align", "正文对齐"), ("after", "段后 / 磅"),
+        ("line", "行距 / 磅"), ("fixed", "固定行距"),
+        ("heading", "标题字体"), ("h1", "一级标题 / 磅"), ("h2", "二级标题 / 磅"), ("h3", "三级标题 / 磅"),
+        ("chapter_break", "章节另起一页"))),
     ("页边距", (
         ("left", "左边距 / 厘米"), ("right", "右边距 / 厘米"), ("top", "上边距 / 厘米"), ("bottom", "下边距 / 厘米"),
         ("gutter", "左侧装订 / 厘米"))),

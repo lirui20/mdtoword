@@ -282,7 +282,8 @@ def run():
         print('PASS PDF viewer, export identical, invalidation, error, stale callback',flush=True)
         # Compare the final CF_HTML fragment from conversion, context menu and a partial selection.
         f.txt_md.SetValue("\n\n".join([
-            r"$$T_1=9550\frac{P_1}{n_1}\tag{2-3}$$",
+            "在每个采样间隔内记录测量结果并检查每个采样点的质量标志以确定是否需要重新采集数据" * 2,
+            r"$$T_1=9550\frac{P_1}{n_1}\tag{2-13}$$",
             r"$$T_2=9550\frac{P_1\eta}{n_2}\tag{2-4}$$",
             r"$$z_2=\mathrm{round}(i\cdot z_1),\beta\in[8^\circ,20^\circ]\tag{3-1}$$",
             r"$$d_1=\frac{m_nz_1}{\cos\beta},d_2=\frac{m_nz_2}{\cos\beta}\tag{3-2}$$",
@@ -290,6 +291,15 @@ def run():
         n = len(copies)
         f.btn_md_convert._emit()
         yield from wait(lambda: not f.busy and '第' in card.note.Label and len(copies)>n)
+        positions=js("""const text=document.querySelector('.content > p');
+        const r=document.createRange(); r.selectNodeContents(text);
+        const edge=r.getClientRects()[0].right;
+        return [...document.querySelectorAll('main table.md2word-equation')].map(t=>{
+          r.selectNodeContents(t.querySelector('td:last-child'));
+          return edge-r.getBoundingClientRect().right;
+        })""")
+        print('Justified text minus number right edge (px)', positions, flush=True)
+        assert len(positions)==4 and all(abs(gap)<1 for gap in positions), positions
         assert js("""const tables=document.querySelectorAll('main table.md2word-equation');
         tables[0].dispatchEvent(new MouseEvent('contextmenu',{bubbles:true}));
         document.querySelector('#copyMenu button').click();return tables.length""")==4
@@ -312,9 +322,8 @@ def run():
               })
             });host.remove();return gaps""" % json.dumps(rich))
             print('Number positions, gap to right (px)',gaps,flush=True)
-            for w,row in zip((554,720),gaps):
-                expected=w*(1000-DEFAULT.table_permille)/2000
-                assert len(row)==4 and all(abs(gap-expected)<1 for gap in row), (expected,row)
+            for row in gaps:
+                assert len(row)==4 and all(abs(gap)<1 for gap in row), row
         original = f._set_clipboard_rich
         f._set_clipboard_rich = lambda *_: False
         f.btn_md_convert._emit()
@@ -332,17 +341,24 @@ def run():
         metrics = js("""const h=document.querySelector('main h1');
             const ps=[...document.querySelectorAll('.content > p')];
             const style=getComputedStyle(h);
-            return [style.fontFamily,style.textIndent,ps.map(p=>getComputedStyle(p).textIndent)]""")
+            return [style.fontFamily,style.textIndent,ps.map(p=>getComputedStyle(p).textIndent),
+                    ps.map(p=>getComputedStyle(p).textAlign)]""")
         print('Heading and paragraph indents',metrics,flush=True)
         assert 'SimHei' in metrics[0] and metrics[1]=='0px'
         assert metrics[2][:4]==['32px','32px','0px','32px']
         assert metrics[2][4:] and all(x=='0px' for x in metrics[2][4:])
+        assert metrics[3][2] == "center"
+        assert all(a == "justify" for i,a in enumerate(metrics[3]) if i != 2)
         from layout_dialog import LayoutDialog
         from thesis import PRESETS
         with LayoutDialog(f, f.layout) as dlg:
             for layout in PRESETS.values():
                 dlg.set_layout(layout)
                 assert dlg.result() == layout, dlg.result()
+            dlg.set_layout(DEFAULT)
+            assert dlg.fields["body_align"].GetStringSelection() == "两端对齐"
+            dlg.fields["body_align"].SetStringSelection("左对齐")
+            assert dlg.result().body_align == "左对齐"
             dlg.set_layout(DEFAULT)
             assert not dlg.auto.GetValue()
             dlg.auto.SetValue(True)

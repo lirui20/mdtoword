@@ -40,6 +40,10 @@ def _table_style(permille):
     return percent, style
 
 
+# 公式的左右占位列等宽，整行与正文同宽，编号贴齐右边界。
+_EQUATION_TABLE = _table_style(1000)
+
+
 class _PreviewParser(HTMLParser):
     non_body = frozenset(("blockquote", "figure", "figcaption", "header", "footer", "nav", "dd"))
     # 输入可以包含原始 HTML。只重建排版标签，链接及图片地址仅供剪贴板使用。
@@ -65,7 +69,7 @@ class _PreviewParser(HTMLParser):
         self.cfg = settings
         self.parts = []
         self.styles = dict(_STYLES)
-        self.table_percent, self.styles["table"] = _table_style(settings.table_permille)
+        self.ordinary_table = _table_style(settings.table_permille)
         self.block = _BLOCK
         self.indent = _INDENT
         self.cells = []
@@ -122,10 +126,12 @@ class _PreviewParser(HTMLParser):
             self.list_level += 1
         if tag in self.non_body:
             self.non_body_depth += 1
-        if tag == "table":
-            self.parts.append(f' width="{self.table_percent}" align="center" cellspacing="0"')
-            self.tables.append("md2word-equation" in (attr.get("class") or "").split())
         style = self.styles.get(tag, "")
+        if tag == "table":
+            equation = "md2word-equation" in (attr.get("class") or "").split()
+            self.tables.append(equation)
+            percent, style = _EQUATION_TABLE if equation else self.ordinary_table
+            self.parts.append(f' width="{percent}" align="center" cellspacing="0"')
         if tag == "h1":
             if self.cfg.chapter_break and not self.first_heading:
                 style += "page-break-before:always;"
@@ -221,9 +227,13 @@ class _PreviewParser(HTMLParser):
 
     def handle_data(self, data):
         if not self.hidden:
-            # 仅遇到数学对象以外的正文时缩进，跳过公式内部的文字和 LaTeX 注释。
+            # 仅对有正文文字的段落设置对齐和缩进，跳过公式内部的文字和 LaTeX 注释。
             if self.prose_style is not None and not self.math_depth and data.strip():
-                self.parts[self.prose_style] = ' style="%s"' % (self.block + self.indent)
+                align = self.cfg.body_alignment
+                # 分页以 p[align=center] 识别独立公式，居中正文仅用 CSS 标记。
+                attr = "" if align == "center" else f' align="{align}"'
+                self.parts[self.prose_style] = (
+                    f'{attr} style="{self.block}{self.indent}text-align:{align};"')
                 self.prose_style = None
             self.parts.append(html.escape(data, quote=False))
 
@@ -390,11 +400,7 @@ def word_clipboard_layout(document):
         # 与导出的 8 / 84 / 8 三列等比。Word 可能忽略 colgroup，
         # 还会为裸文本套用默认段落，因此同时指定 td 和 p 的对齐方式。
         cells = []
-        # 预览选区和整篇复制都沿用当前配置的宽度；不重复缩窄。
-        opening = match[0].split(">", 1)[0]
-        width_attr = re.search(r'\bwidth="(\d{1,3}(?:\.\d)?)%"', opening)
-        ratio = round(float(width_attr[1]) * 10) if width_attr else DEFAULT.table_permille
-        percent, style = _table_style(ratio if 0 < ratio < 1000 else DEFAULT.table_permille)
+        percent, style = _EQUATION_TABLE
         widths = (8, 84, 8)
         for width, align, content in zip(widths, ('left', 'center', 'right'),
                                          ('&#160;', match['math'], match['number'])):

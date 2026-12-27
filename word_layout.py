@@ -154,8 +154,8 @@ def _cell_paragraph(p, pr, fmt, size, header):
 def _table(tbl, total, default, cfg):
     rows = tbl.findall(W + "tr")
     equation = _numbered(rows)
-    # 只改表的占用宽度，正文页边距和图片可用宽度保持不变。
-    limit = cfg.table_width(total)
+    # 编号公式借用无框表格定位，编号应贴齐正文右边界，不套用普通表格的留白。
+    limit = total if equation else cfg.table_width(total)
     template_table = not default and not equation
     if template_table:
         preferred = tbl.find(W+"tblPr/"+W+"tblW")
@@ -380,7 +380,7 @@ def apply_layout(files, default, settings=None):
                 child(pr, "spacing", before=0, after=40, line=420, lineRule="atLeast")
             else:
                 # BodyText 也被表格和列表样式继承。只对正文中有实际文字的段落
-                # 设置首行缩进，不给单独的数学对象或图片增加偏移。
+                # 设置首行缩进和对齐，不影响独立公式或图片。
                 if name in ("FirstParagraph", "BodyText", "Normal") and any(
                         (t.text or "").strip() for t in p.iter(W + "t")):
                     # 字符单位为百分之一字符。480 twip 是 12 磅正文的兼容值。
@@ -388,6 +388,9 @@ def apply_layout(files, default, settings=None):
                           firstLine=round(cfg.indent*cfg.size*20))
                     child(pr, "spacing", before=0, after=int(cfg.after*20), line=int(cfg.line*20),
                           lineRule="exact" if cfg.fixed else "atLeast")
+                    if pr.find(W+"jc") is None:
+                        align = cfg.body_alignment
+                        child(pr, "jc", val="both" if align == "justify" else align)
     else:
         page, margins = section.find(W + "pgSz"), section.find(W + "pgMar")
         if page is not None and margins is not None:

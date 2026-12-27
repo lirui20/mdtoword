@@ -38,15 +38,39 @@ class ExportTests(unittest.TestCase):
                 indent = p.find(W+"pPr/"+W+"ind")
                 if indent is not None and indent.get(W+"firstLineChars") == "200":
                     self.assertEqual(indent.get(W+"firstLine"), "480")
+                    self.assertEqual(p.find(W+"pPr/"+W+"jc").get(W+"val"), "both")
                     indented.append("".join(t.text or "" for t in p.iter(W+"t")))
+            self.assertEqual(len(body.findall(f".//{W}jc[@{W}val='both']")), 3)
             self.assertEqual(indented, ["首段文字", "含  的正文", "公式下的文字"])
             self.assertEqual(len(list(body.iter(M+"oMath"))), 4)
             html = app._run_markdown_conversion([app.find_pandoc(), str(src), *opts,
                                                   "-t", "html", "--mathml"]).stdout
             for page in (preview_page(html), clipboard_html(html)):
                 self.assertEqual(page.count("text-indent:2em"), 3)
+                self.assertEqual(page.count("text-align:justify;"), 3)
                 self.assertEqual(page.count("mso-fareast-font-family:黑体"), 6)
                 self.assertNotIn("text-indent:2em", page.split("<ul")[1])
+            self.assertEqual(clipboard_html(html).count('<p align="justify"'), 3)
+
+    def test_body_alignment_choices(self):
+        from dataclasses import replace
+        from thesis import DEFAULT, PRESETS, Options
+        from word_layout import W
+        for preset in PRESETS.values():
+            self.assertEqual(preset.body_align, "两端对齐")
+        for name, css, word in (("两端对齐", "justify", "both"), ("左对齐", "left", "left"),
+                                ("居中", "center", "center"), ("右对齐", "right", "right")):
+            cfg = replace(DEFAULT, body_align=name, indent=0)
+            for page in (preview_page("<p>正文</p>", settings=cfg), clipboard_html("<p>正文</p>", cfg)):
+                self.assertIn(f"text-align:{css};", page)
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "正文.docx"
+                opts = Options(cfg)
+                opts.extend(["-f", "markdown"])
+                app._export_docx(path, markdown="正文", pandoc=app.find_pandoc(), opts=opts)
+                with zipfile.ZipFile(path) as z:
+                    doc = ET.fromstring(z.read("word/document.xml"))
+                self.assertEqual(doc.find(f".//{W}p/{W}pPr/{W}jc").get(W+"val"), word)
 
     def test_filename(self):
         self.assertEqual(app._suggest_docx_name("说明\n\n### 轴承/齿轮:设计"),
@@ -88,8 +112,8 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(width, 8306)
             for tbl in (table, equation):
                 grid = [int(c.get(w + "w")) for c in tbl.findall(".//{*}gridCol")]
-                # 正文 12 磅，表格居中，两侧分别内收 6 磅。
-                self.assertEqual(sum(grid), width - 240)
+                # 普通表格两侧各内收 6 磅，公式编号贴齐版心右端。
+                self.assertEqual(sum(grid), width if tbl is equation else width - 240)
                 props = tbl.find(w+"tblPr")
                 self.assertEqual(int(props.find(w+"tblW").get(w+"w")), sum(grid))
                 self.assertEqual(props.find(w+"jc").get(w+"val"), "center")
@@ -99,6 +123,9 @@ class ExportTests(unittest.TestCase):
                 for row in tbl.findall(w + "tr"):
                     self.assertEqual([int(c.get(w + "w")) for c in row.findall(".//{*}tcW")], grid)
             self.assertEqual(grid[0], grid[-1])
+            self.assertEqual(equation.find(".//{*}tblCellMar/"+w+"right").get(w+"w"), "0")
+            number = equation.findall(".//{*}tc")[-1]
+            self.assertEqual(number.find(".//{*}pPr/"+w+"ind").get(w+"right"), "0")
             self.assertEqual([j.get(w + "val") for j in equation.findall(".//{*}pPr/" + w + "jc")],
                              ["left", "center", "right"])
             for c in table.find(w + "tr").findall(w + "tc"):
@@ -116,12 +143,12 @@ class ExportTests(unittest.TestCase):
 
 
 class ClipboardTests(unittest.TestCase):
-    def test_table_and_equation_share_inner_edges(self):
+    def test_number_uses_body_width_without_widening_ordinary_table(self):
         from dataclasses import replace
         from thesis import DEFAULT, PRESETS
         source = ('<p>正文示例</p><table><tbody><tr><td>测试</td><td>42</td></tr></tbody></table>'
                   '<table><tr><td></td><td><math display="block"><mi>x</mi></math></td>'
-                  '<td>(2-4)</td></tr></table>')
+                  '<td>(2-13)</td></tr></table>')
         for cfg in [*PRESETS.values(), replace(DEFAULT, size=14, left=2.5, right=2, gutter=1)]:
             with self.subTest(preset=cfg.preset, size=cfg.size):
                 avail=11906-sum(round(cm*1440/2.54) for cm in (cfg.left,cfg.right,cfg.gutter))
@@ -131,12 +158,12 @@ class ClipboardTests(unittest.TestCase):
                 for data in (rich,preview_page(source,settings=cfg)):
                     tables=re.findall(r'<table\b[^>]*>',data)
                     self.assertEqual(len(tables),2)
-                    for tag in tables:
-                        self.assertIn(f'width="{fraction/10:g}%"',tag)
-                        self.assertIn(f'mso-width-percent:{fraction};',tag)
+                    for tag, ratio in zip(tables, (fraction, 1000)):
+                        self.assertIn(f'width="{ratio/10:g}%"',tag)
+                        self.assertIn(f'mso-width-percent:{ratio};',tag)
                         self.assertIn('align="center"',tag)
                         self.assertIn('table-layout:fixed;',tag)
-                self.assertEqual(rich.count('>(2-4)</p>'),1)
+                self.assertEqual(rich.count('>(2-13)</p>'),1)
 
     def test_word_numbered_equation_clipboard(self):
         formulas = [

@@ -13,6 +13,7 @@ CHAPTERS = ("识别一级标题", "自定义章节号")
 SEPARATORS = ("点号  (3.2)", "短横线  (3-2)")
 TABLES = ("普通网格", "三线表", "无边框")
 ALIGN = ("居中", "左对齐", "右对齐")
+BODY_ALIGN = {"两端对齐": "justify", "左对齐": "left", "居中": "center", "右对齐": "right"}
 LATIN = ("Times New Roman", "Arial", "Calibri")
 CELL_ALIGN = ALIGN + ("跟随 Markdown",)
 VERTICAL = ("居中", "靠上", "靠下")
@@ -42,6 +43,7 @@ class Layout:
     h3: float = 13.5
     line: float = 21
     fixed: bool = False
+    body_align: str = "两端对齐"
     indent: int = 2
     after: float = 8
     top: float = 2.54
@@ -73,6 +75,10 @@ class Layout:
     resource: str = ""
 
     @property
+    def body_alignment(self):
+        return BODY_ALIGN[self.body_align]
+
+    @property
     def sizes(self):
         return self.h1, self.h2, self.h3, 12, 11, 10
 
@@ -93,7 +99,7 @@ class Layout:
         return str(number) + ("." if self.separator == SEPARATORS[0] else "-")
 
     def table_width(self, body_twips):
-        """表格与编号公式都居中，两侧各留半个正文字宽。"""
+        """普通表格居中，两侧各留半个正文字宽。"""
         return max(1, body_twips - 2 * round(self.size * 10))
 
     @property
@@ -129,7 +135,7 @@ PRESETS = {p.preset: p for p in (
 )}
 SOURCES = ("", "", "https://yjs.nchu.edu.cn/xzzq1/xszq/content_181758",
            "https://jxjy.nchu.edu.cn/xljydt/content_150469")
-OPTIONS = dict(font=FONTS, heading=FONTS, latin=LATIN,
+OPTIONS = dict(font=FONTS, heading=FONTS, latin=LATIN, body_align=tuple(BODY_ALIGN),
                cell_font=(INHERIT, *FONTS), cell_latin=(INHERIT, *LATIN),
                header_align=CELL_ALIGN, cell_align=CELL_ALIGN, cell_vertical=VERTICAL,
                header_style=TEXT_STYLES, cell_style=TEXT_STYLES,
