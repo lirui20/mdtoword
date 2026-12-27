@@ -2,12 +2,14 @@
 import html
 import json
 import re
-from thesis import TOKEN
+from thesis import TOKEN, caption_groups
 
 
 def blocks(source):
     # 不拆围栏、数学环境或与表格相邻的题注。空行、缩进和换行类型保留在原文里。
     protected = [(m.start(), m.end()) for m in TOKEN.finditer(source) if m["code"] or m["eq"]]
+    protected.extend((a, b) for a, b, _ in caption_groups(source))
+    protected.sort()
     spans = []
     i = start = 0
     for sep in re.finditer(r"\r?\n(?:[ \t]*\r?\n)+", source):

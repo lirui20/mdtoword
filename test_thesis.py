@@ -242,6 +242,104 @@ class ConversionTests(unittest.TestCase):
                 for tag, size in zip(("p","h1","h2","h3","td","caption","figcaption"), (*sizes,sizes[5])):
                     self.assertIn(f"font-size:{size}pt;", re.search(fr"<{tag}\b[^>]*>", html)[0])
 
+    def test_mixed_titles_in_every_preset(self):
+        from preview import preview_page
+        md = "\n\n".join("#" * i + f" 第{i}节 DSP 2026" for i in range(1, 7))
+        raw = "".join(f"<h{i}>第{i}节 DSP 2026</h{i}>" for i in range(1, 7))
+        for layout in thesis.PRESETS.values():
+            with self.subTest(preset=layout.preset):
+                self.opts.layout = layout
+                self.export(md + "\n\n采集频率 2 GHz。")
+                with ZipFile(self.dst) as z:
+                    styles = ET.fromstring(z.read("word/styles.xml"))
+                for name in ("Normal", "Title", "Subtitle", "TOCHeading", "TableCaption",
+                             "ImageCaption", *(f"Heading{i}" for i in range(1,10)),
+                             *(f"Heading{i}Char" for i in range(1,10))):
+                    style = styles.find(f"{W}style[@{W}styleId='{name}']")
+                    fonts = style.find(W+"rPr/"+W+"rFonts")
+                    for attr in ("ascii", "hAnsi"):
+                        self.assertEqual(fonts.get(W+attr), "Times New Roman")
+                        self.assertIsNone(fonts.get(W+attr+"Theme"))
+                    if name.startswith("Heading"):
+                        self.assertEqual(fonts.get(W+"eastAsia"), layout.heading)
+                for page in (preview_page(raw,settings=layout),
+                             app._build_cf_html(app.clipboard_html(raw,layout)).decode()):
+                    headings = re.findall(r"<h[1-6]\b[^>]*>", page)
+                    self.assertEqual(len(headings), 6)
+                    for tag in headings:
+                        self.assertIn("font-family:'Times New Roman',", tag)
+                        self.assertIn("mso-fareast-font-family:"+layout.heading, tag)
+
+    def test_handbook_note_vs_prose(self):
+        from preview import preview_page
+        cfg = self.opts.layout = thesis.PRESETS[thesis.DESIGN_2019]
+        source = (
+            "式中，$t_{gate}$ 为接收时刻。以三百米目标为例，记录传播时延。\n\n"
+            "当单次接收数据较长时，可以分块计算。\n\n"
+            "式中：$x$ 为采样点。**接下来**比较不同采样长度的结果。\n\n"
+            "**式中**：$x$ 为输入信号。\n\n表中数据来源：采集记录 A1。")
+        src = self.root / "notes.md"
+        src.write_text(source, encoding="utf8")
+        raw = app._run_markdown_conversion([self.pandoc, src, "-t", "html", "--mathml",
+                                            *self.opts], settings=cfg).stdout
+        for html in (preview_page(raw, settings=cfg),
+                     app._build_cf_html(app.clipboard_html(raw, cfg)).decode()):
+            tags = re.findall(r"<p\b[^>]*>", html)
+            self.assertEqual(len(tags), 5)
+            self.assertEqual(tags[:3], [tags[1]] * 3)
+            for rule in ("font-size:12pt", "line-height:22pt", "mso-line-height-rule:exactly",
+                         "text-align:justify", "text-indent:2em"):
+                self.assertIn(rule, tags[0])
+            for tag in tags[3:]:
+                self.assertIn("font-size:10.5pt", tag)
+                self.assertIn("line-height:normal", tag)
+        self.export(source)
+        with ZipFile(self.dst) as z:
+            paragraphs = ET.fromstring(z.read("word/document.xml")).find(W+"body").findall(W+"p")
+        self.assertEqual(len(paragraphs), 5)
+        for i, p in enumerate(paragraphs):
+            props = p.find(W+"pPr")
+            space = props.find(W+"spacing")
+            self.assertEqual((space.get(W+"line"), space.get(W+"lineRule")),
+                             ("440", "exact") if i < 3 else ("240", "auto"))
+            if i < 3:
+                self.assertEqual(props.find(W+"jc").get(W+"val"), "both")
+                self.assertEqual(props.find(W+"ind").get(W+"firstLineChars"), "200")
+                self.assertIsNone(p.find(".//"+W+"sz"))
+
+    def test_design_handbook_2019(self):
+        cfg = dataclasses.replace(thesis.PRESETS[thesis.DESIGN_2019], resource=self.opts.layout.resource)
+        self.opts.layout = cfg
+        source = SAMPLE + "\n\n式中：x 为输入。\n\n# 参考文献\n\n[1] DSP 2026\n\n# 致 谢\n\n正文恢复。"
+        text, issues = thesis.prepare(source, cfg)
+        self.assertFalse(issues)
+        self.assertIn("图2.1　传动系统", text)
+        self.assertIn("表2.1　设计参数", text)
+        self.assertIn("见式 (2.1)。见图2.1、表2.1。", text)
+        self.export(source)
+        with ZipFile(self.dst) as z:
+            body = ET.fromstring(z.read("word/document.xml")).find(W+"body")
+            styles = ET.fromstring(z.read("word/styles.xml"))
+        for i, size in enumerate((30, 28, 24), 1):
+            h = styles.find(f"{W}style[@{W}styleId='Heading{i}']")
+            self.assertEqual(h.find(W+"rPr/"+W+"sz").get(W+"val"), str(size))
+            self.assertEqual(h.find(W+"pPr/"+W+"jc").get(W+"val"), "center" if i == 1 else "left")
+            sp = h.find(W+"pPr/"+W+"spacing")
+            self.assertEqual([sp.get(W+k) for k in ("before","after","line","lineRule")],
+                             ["220","220","440","exact"])
+        margins = body.find(W+"sectPr/"+W+"pgMar")
+        self.assertEqual([margins.get(W+k) for k in ("left","right","top","bottom")], ["1417"]*4)
+        self.assertEqual(len(list(body.iter(W+"fldSimple"))), 3)
+        eq = next(body.iter(W+"tbl"))
+        self.assertEqual(next(eq.iter(W+"sz")).get(W+"val"), "21")
+        self.assertEqual(list(eq.iter(W+"jc"))[-1].get(W+"val"), "right")
+        for start, line in (("式中", "240"), ("[1]", "440"), ("正文恢复", "440")):
+            p = next(p for p in body.iter(W+"p") if "".join(p.itertext()).startswith(start))
+            self.assertEqual(next(p.iter(W+"spacing")).get(W+"line"), line)
+            if start != "正文恢复":
+                self.assertEqual(next(p.iter(W+"sz")).get(W+"val"), "21")
+        self.assertTrue(list(body.iter(W+"pageBreakBefore")))
+
     def test_radar_table_and_equation(self):
         self.opts.layout = list(thesis.PRESETS.values())[1]
         self.export(RADAR.replace("。", r"，见式 \eqref{eq:rad}。").replace("}$$", r"}\label{eq:rad}$$"))

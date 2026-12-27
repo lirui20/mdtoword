@@ -103,6 +103,7 @@ class _PreviewParser(HTMLParser):
         self.non_body_depth = 0
         self.math_depth = 0
         self.prose_style = None
+        self.prose_text = []
 
     def handle_starttag(self, tag, attrs):
         if self.hidden:
@@ -215,11 +216,27 @@ class _PreviewParser(HTMLParser):
         if self.in_references and tag in ("li","p") and not self.tables and not self.non_body_depth:
             style = self.small + f"line-height:{self.cfg.line}pt;mso-line-height-rule:exactly;text-indent:0;margin:0;"
         if tag == "p":
+            self.prose_text.clear()
             self.prose_style = (len(self.parts) if style == self.block and not self.non_body_depth
                                 else None)
         if style:
             self.parts.append(' style="%s"' % style)
         self.parts.append(">")
+
+    def _finish_prose(self):
+        # 一个段落会被行内公式、粗体和链接拆成多段，不能只凭第一个文本片段判断。
+        text = "".join(self.prose_text).strip()
+        if not text:
+            return
+        align = self.cfg.body_alignment
+        style = self.block + self.indent
+        if self.cfg.handbook and note_paragraph(text):
+            align = "left"
+            style = self.small + "line-height:normal;margin:0;"
+            style += _INDENT if text.startswith("式中") else "text-indent:0;"
+        # 分页以 p[align=center] 识别独立公式，居中正文仅用 CSS 标记。
+        attr = "" if align == "center" else f' align="{align}"'
+        self.parts[self.prose_style] = f'{attr} style="{style}text-align:{align};"'
 
     def handle_endtag(self, tag):
         if self.hidden:
@@ -227,6 +244,8 @@ class _PreviewParser(HTMLParser):
                 self.hidden = None
         elif tag in self.tags and tag not in ("col", "br"):
             if tag == "p":
+                if self.prose_style is not None:
+                    self._finish_prose()
                 self.prose_style = None
             if tag == "h1":
                 self.chapter_style = None
@@ -251,19 +270,8 @@ class _PreviewParser(HTMLParser):
                     i = self.chapter_style
                     self.parts[i] = self.parts[i].replace("font-weight:bold;", "font-weight:normal;")
                 self.chapter_style = None
-            # 仅对有正文文字的段落设置对齐和缩进，跳过公式内部的文字和 LaTeX 注释。
-            if self.prose_style is not None and not self.math_depth and data.strip():
-                align = self.cfg.body_alignment
-                style = self.block + self.indent
-                if self.cfg.handbook and note_paragraph(data):
-                    align = "left"
-                    style = self.small + "line-height:normal;margin:0;"
-                    style += _INDENT if data.lstrip().startswith("式中") else "text-indent:0;"
-                # 分页以 p[align=center] 识别独立公式，居中正文仅用 CSS 标记。
-                attr = "" if align == "center" else f' align="{align}"'
-                self.parts[self.prose_style] = (
-                    f'{attr} style="{style}text-align:{align};"')
-                self.prose_style = None
+            if self.prose_style is not None and not self.math_depth:
+                self.prose_text.append(data)
             self.parts.append(html.escape(data, quote=False))
 
 

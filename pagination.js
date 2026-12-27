@@ -250,11 +250,13 @@
         if (cell && !cell.closest(".md2word-equation")) {
           const lines = old.split("\n");
           const row = cell.parentNode.rowIndex;
-          const r = row === 0 ? 0 : row + 1;
+          // 手写表题可能在表格前，行号从真实表头开始计算。
+          const header = lines.findIndex(line=>/^\s*\|/.test(line));
+          const r = header + (row === 0 ? 0 : row + 1);
           const line = lines[r] || "";
           const stops = [...line.matchAll(/\|/g)].map(m=>m.index);
           if (/^\s*\|/.test(line) && /\|\s*$/.test(line) && !line.includes("\\|")
-              && stops.length === cell.parentNode.cells.length + 1 && /^\s*\|/.test(lines[0])) {
+              && stops.length === cell.parentNode.cells.length + 1 && header >= 0) {
             const col = cell.cellIndex;
             const offset = r ? lines.slice(0,r).join("\n").length + 1 : 0;
             begin = offset + stops[col] + 1;
@@ -599,10 +601,11 @@
     let frag=r.cloneContents();
     for (let el=element(r.commonAncestorContainer); el && el!==main && !el.classList.contains("content"); el=el.parentElement) {
       if (el.matches("td,th")) break;
-      if (el.matches("p,li,ul,ol,em,strong,b,i,code,pre,blockquote,h1,h2,h3,h4,h5,h6,tr,tbody,thead,tfoot,table")) {
+      if (el.matches("p,li,ul,ol,em,strong,b,i,code,pre,blockquote,h1,h2,h3,h4,h5,h6,tr,tbody,thead,tfoot,table,caption,figcaption")) {
         const parent=el.cloneNode(false);
         parent.append(frag);
         frag=parent;
+        if (el.matches("caption,figcaption")) break;
       }
     }
     wrap.append(frag);

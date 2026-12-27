@@ -30,7 +30,11 @@ DESIGN_2019 = "本科毕业设计（论文）· 2019 手册"
 
 
 def note_paragraph(text):
-    return re.match(r"^(?:式中(?:[：:，,、\s]|$)|(?:图中|表中)?数据来源[：:])", text.lstrip())
+    """只对独立的注释使用五号单倍行距，后面接续分析的段落按正文排版。"""
+    text = text.strip()
+    if not re.match(r"^(?:式中|(?:图中|表中)?数据来源)\s*[：:]", text):
+        return False
+    return not re.search(r"[。！？!?]\s*\S", text)
 
 
 @dataclass(frozen=True)
@@ -222,6 +226,99 @@ MATH_FENCE = re.compile(r"^ *(?:\x60{3,}|~{3,})math\s*\n")
 TAG = re.compile(r"\\tag\s*\{([^{}]*)\}")
 LABEL = re.compile(r"\\label\s*\{([^{}]+)\}")
 CAPLABEL = re.compile(r"\{#((?:fig|tbl):[-\w.:]+)\}")
+_CAPTION_NUMBER = re.compile(r"([图表])\s*(\d+(?:[-.－–—．]\d+)*)")
+_TABLE_RULE = re.compile(r"^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$")
+
+
+def _plain_caption(line):
+    """仅去掉题名整体或编号外的加粗标记，保留题名内的行内格式。"""
+    line = re.sub(r"^#{1,6}[ \t]+", "", line.strip())
+    for mark in ("**", "__"):
+        if line.startswith(mark) and line.endswith(mark) and line.count(mark) == 2:
+            return line[2:-2].strip()
+    return re.sub(r"^(\*\*|__)([图表]\s*\d+(?:[-.－–—．]\d+)*[：:]?)\1", r"\2", line)
+
+
+def _manual_caption(line, label):
+    if line.startswith(("    ", "\t")):
+        return None
+    title = _plain_caption(line)
+    match = _CAPTION_NUMBER.match(title)
+    if not match or match[1] != label:
+        return None
+    tail = title[match.end():]
+    # “表 1 给出了……”等正文引用不能变成题名。
+    if (not tail.strip() or re.search(r"[。！？!?；;]", tail)
+            or re.match(r"^\s*(?:所示|列出|给出|展示|显示|说明了|可见|中的|为本|是本)", tail)):
+        return None
+    return title
+
+
+def caption_groups(text):
+    """返回题注与相邻图表的原文范围和供 Pandoc 解析的副本，供双向编辑共用。"""
+    if not (("表" in text and "|" in text) or ("图" in text and "![" in text)
+            or (": " in text and "|" in text)):
+        return []
+    lines = text.split("\n")
+    starts = [0]
+    for line in lines:
+        starts.append(starts[-1] + len(line) + 1)
+    protected = iter((m.start(), m.end()) for m in TOKEN.finditer(text)
+                     if m["code"] or m["eq"])
+    span = next(protected, None)
+    groups = []
+    for i, line in enumerate(lines):
+        if not line.strip():
+            continue
+        first = line.lstrip()
+        if not (first.startswith("![") or (i and "|" in line and "|" in lines[i-1]
+                                            and _TABLE_RULE.fullmatch(line))):
+            continue
+        while span and span[1] <= starts[i]:
+            span = next(protected, None)
+        if span and span[0] <= starts[i]:
+            continue
+        if first.startswith("!["):
+            img = re.fullmatch(r" {0,3}!\[([^\]]*)\](\(.+\)(?:\{[^}]*\})?)\s*", line)
+            if not img:
+                continue
+            j = i + 1
+            while j < len(lines) and not lines[j].strip():
+                j += 1
+            title = _manual_caption(lines[j], "图") if j < len(lines) else None
+            if not title or "]" in title or (img[1] and not title.endswith(img[1])):
+                continue
+            a, b = i, j
+            replacement = f"![{title}]{img[2]}"
+        else:
+            a, b = i - 1, i
+            while b + 1 < len(lines) and "|" in lines[b+1]:
+                b += 1
+            prev, after = a - 1, b + 1
+            while prev >= 0 and not lines[prev].strip():
+                prev -= 1
+            while after < len(lines) and not lines[after].strip():
+                after += 1
+            table = "\n".join(lines[a:b+1])
+            if prev >= 0 and re.match(r"^(?:Table)?:[ \t]", lines[prev]):
+                a = prev
+                replacement = lines[a] + "\n\n" + table
+            else:
+                if after < len(lines) and re.match(r"^(?:Table)?:[ \t]", lines[after]):
+                    continue
+                title = _manual_caption(lines[prev], "表") if prev >= 0 else None
+                if title:
+                    a = prev
+                elif after < len(lines):
+                    title = _manual_caption(lines[after], "表")
+                    b = after
+                if not title:
+                    continue
+                replacement = ": " + title + "\n\n" + table
+        start, end = starts[a], starts[b] + len(lines[b].rstrip("\r"))
+        if not groups or start >= groups[-1][1]:
+            groups.append((start, end, replacement))
+    return groups
 REF = re.compile(r"\\(eq)?ref\{([^{}]+)\}")
 
 
@@ -317,6 +414,13 @@ def _numbered_copy(raw, code, number):
 def prepare(text, layout, *, docx=False, equations=None):
     """两遍处理，先记录所有目标，允许正文前向引用。"""
     text = text.replace("\r\n", "\n")
+    groups = caption_groups(text)
+    if groups:
+        parts, pos = [], 0
+        for start, end, replacement in groups:
+            parts.extend((text[pos:start], replacement))
+            pos = end
+        text = "".join(parts) + text[pos:]
     problems, edits, refs, targets = [], [], [], {}
     seen, counts = set(), dict(fig=0, tbl=0)
     next_label = layout.start
@@ -402,10 +506,16 @@ def prepare(text, layout, *, docx=False, equations=None):
             title = m["alt"] if kind == "fig" else re.sub(r"^ *(?:Table)?:\s*", "", raw)
             title = CAPLABEL.sub("", title).strip()
             label = "图" if kind == "fig" else "表"
-            existing = re.match(label + r"\s*\d+(?:[-.]\d+)*", title)
+            title = _plain_caption(title)
+            existing = _CAPTION_NUMBER.match(title)
+            if existing and existing[1] != label:
+                existing = None
             value = existing[0] if existing else label + number
             space = "\u3000" if layout.handbook else "  "
-            caption = title if existing else (value + space + title).rstrip()
+            if existing and layout.handbook:
+                value = label + existing[2]
+                title = title[existing.end():].lstrip(" \t\u3000:：")
+            caption = title if existing and not layout.handbook else (value + space + title).rstrip()
             if kind == "fig":
                 out = "![" + caption + CAPLABEL.sub("", raw[raw.index("]"):])
             else:

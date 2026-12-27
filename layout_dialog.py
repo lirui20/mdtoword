@@ -10,33 +10,34 @@ TABS = (
         ("line", "行距 / 磅"), ("fixed", "固定行距"),
         ("heading", "标题字体"), ("h1", "一级标题字号"), ("h2", "二级标题字号"), ("h3", "三级标题字号"),
         ("chapter_break", "章节另起一页"))),
-    ("页边距", (
-        ("left", "左边距 / 厘米"), ("right", "右边距 / 厘米"), ("top", "上边距 / 厘米"), ("bottom", "下边距 / 厘米"),
-        ("gutter", "左侧装订 / 厘米"))),
     ("表格格式", (
         ("table", "表格样式"), ("cell", "表格字号"),
         ("cell_font", "中文字体"), ("cell_latin", "英文和数字"),
         ("header_align", "表头对齐"), ("header_style", "表头字形"),
         ("cell_align", "内容对齐"), ("cell_style", "内容字形"),
         ("cell_vertical", "垂直对齐"))),
-    ("图片和题注", (
-        ("align", "图片对齐"), ("image", "最大宽度 / %"), ("caption", "题注字号"),
-        ("bold", "题注加粗"), ("figures", "图表自动编号"), ("caption_chapters", "图表按章编号"))),
     ("公式和引用", (
         ("numbering", "编号方式"), ("start", "起始序号"),
         ("chapter_mode", "章节来源"), ("chapter", "章节号"),
         ("separator", "分隔符"))),
+    ("页边距", (
+        ("left", "左边距 / 厘米"), ("right", "右边距 / 厘米"), ("top", "上边距 / 厘米"), ("bottom", "下边距 / 厘米"),
+        ("gutter", "左侧装订 / 厘米"))),
+    ("图片和题注", (
+        ("align", "图片对齐"), ("image", "最大宽度 / %"), ("caption", "题注字号"),
+        ("bold", "题注加粗"), ("figures", "图表自动编号"), ("caption_chapters", "图表按章编号"))),
 )
 
-HELP = (
-    "字号与 Word 的中文字号一致。关闭固定行距后，按最小行距排版。",
-    "页面使用 A4 纸。左侧装订线会占用正文宽度。",
-    "表头和内容默认水平、垂直居中。选择「跟随 Markdown」可保留各列的对齐标记。表格设置不影响独立公式和公式编号。",
-    "图片最大宽度按正文宽度计算。独立图片的说明文字用作图题，置于图下。表格下方空一行后输入「: 表题」，导出时表题置于表上。",
-    "双向编辑时可双击右侧编号，整章或全文会保持连续。关闭自动编号后恢复原文手写编号。"
-    "自动识别「# 第3章」或「# 第三章」。自定义章节号跨标题连续。" "\n"
-    r"在公式里加 \label{eq:T}，正文用 \eqref{eq:T} 引用。图表和引用也可以通过「插入」菜单添加。",
-)
+HELP = {
+    "正文和标题": "字号与 Word 的中文字号一致。关闭固定行距后，按最小行距排版。",
+    "表格格式": "表头和内容默认水平、垂直居中。选择「跟随 Markdown」可保留各列的对齐标记。表格设置不影响独立公式和公式编号。",
+    "公式和引用": (
+        "双向编辑时可双击右侧编号，整章或全文会保持连续。关闭自动编号后恢复原文手写编号。"
+        "自动识别「# 第3章」或「# 第三章」。自定义章节号跨标题连续。\n"
+        r"在公式里加 \label{eq:T}，正文用 \eqref{eq:T} 引用。图表和引用也可以通过「插入」菜单添加。"),
+    "页边距": "页面使用 A4 纸。左侧装订线会占用正文宽度。",
+    "图片和题注": "图片最大宽度按正文宽度计算。独立图片的说明文字用作图题，置于图下。表格下方空一行后输入「: 表题」，导出时表题置于表上。",
+}
 
 
 class FontSizeChoice(wx.Choice):
@@ -93,7 +94,7 @@ class LayoutDialog(wx.Dialog):
         root.Add(top, 0, wx.EXPAND | wx.ALL, 16)
         self.book = wx.Notebook(self)
         self.fields = {}
-        for index, (title, items) in enumerate(TABS):
+        for title, items in TABS:
             tab = wx.ScrolledWindow(self.book, style=wx.VSCROLL | wx.BORDER_NONE)
             tab.SetScrollRate(0, 12)
             tab.SetBackgroundColour("WHITE")
@@ -134,7 +135,7 @@ class LayoutDialog(wx.Dialog):
                 picker = wx.DirPickerCtrl(tab, style=wx.DIRP_USE_TEXTCTRL | wx.DIRP_DIR_MUST_EXIST)
                 self.fields["resource"] = picker
                 box.Add(picker, 0, wx.EXPAND | wx.ALL, 18)
-            note = wx.StaticText(tab, label=HELP[index])
+            note = wx.StaticText(tab, label=HELP[title])
             note.SetForegroundColour("#37567D")
             note.Wrap(self.FromDIP(580))
             box.Add(note, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 18)
