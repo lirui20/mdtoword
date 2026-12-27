@@ -3,7 +3,7 @@ import re
 import unicodedata
 import xml.etree.ElementTree as ET
 
-from thesis import DEFAULT, TABLES, ALIGN, bookmark, note_paragraph
+from thesis import DEFAULT, TABLES, ALIGN, bookmark, note_paragraph, CAPTION_NUMBER
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
@@ -190,6 +190,21 @@ def _math_text(p, cfg, size=None):
             child(props, "sz", val=round(size*2))
 
 
+def _caption_text(p, cfg):
+    """题号和题名可能被书签拆成多个文字段，逐段指定字体和字号。"""
+    _math_text(p, cfg, cfg.caption)
+    for run in p.iter(W+"r"):
+        if run.find(W+"t") is None:
+            continue
+        props = _props(run, "rPr")
+        fonts = child(props, "rFonts", eastAsia=cfg.font)
+        fonts.attrib.pop(W+"eastAsiaTheme", None)
+        _latin_font(fonts, cfg.latin)
+        child(props, "b", val=int(cfg.bold))
+        child(props, "sz", val=round(cfg.caption * 2))
+        child(props, "szCs", val=round(cfg.caption * 2))
+
+
 def _small_text(p, cfg):
     _math_text(p, cfg, 10.5)
     for run in p.iter(W+"r"):
@@ -330,7 +345,7 @@ def _references(body):
     for p in body.iter(W+"p"):
         style = p.find(W+"pPr/"+W+"pStyle")
         if style is not None and style.get(W+"val") in ("ImageCaption", "TableCaption", "Caption"):
-            prefix = re.match(r"[图表]\s*\d+(?:[-.]\d+)*", "".join(p.itertext()))
+            prefix = CAPTION_NUMBER.match("".join(p.itertext()))
             if prefix:
                 add_target(prefix[0], p)
     used = set()
@@ -378,6 +393,7 @@ def apply_layout(files, default, settings=None):
     section = child(body, "sectPr")
     cfg = settings or DEFAULT
     total = TEXT_WIDTH
+    captions = []
     if default:
         files["word/styles.xml"] = _styles(files["word/styles.xml"], cfg)
         _math_text(body, cfg)
@@ -422,8 +438,9 @@ def apply_layout(files, default, settings=None):
                     el.tag in (W+"p", W+"tbl") for el in body[:index]):
                 child(pr, "pageBreakBefore")
             if name in ("ImageCaption", "TableCaption", "Caption"):
+                captions.append(p)
                 child(pr, "jc", val="center")
-                child(pr, "ind", firstLine=0, firstLineChars=0)
+                child(pr, "ind", left=0, right=0, leftChars=0, rightChars=0, firstLine=0, firstLineChars=0)
                 child(pr, "spacing", before=80, after=80,
                       line=240 if cfg.handbook else round(cfg.line*20),
                       lineRule="auto" if cfg.handbook else "atLeast")
@@ -481,6 +498,8 @@ def apply_layout(files, default, settings=None):
         _fit_images(body, total * 635 * cfg.image // 100)
     if _references(body):
         count += 1
+    for p in captions:
+        _caption_text(p, cfg)
     if count or default:
         files["word/document.xml"] = _xml(root)
     return count

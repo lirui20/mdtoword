@@ -38,7 +38,7 @@ _TABLE_STYLE = ("width:100%;mso-width-percent:1000;"
 
 
 class _PreviewParser(HTMLParser):
-    non_body = frozenset(("blockquote", "figure", "figcaption", "header", "footer", "nav", "dd"))
+    non_body = frozenset(("blockquote", "figure", "caption", "figcaption", "header", "footer", "nav", "dd"))
     # 输入可以包含原始 HTML。只重建排版标签，链接及图片地址仅供剪贴板使用。
     tags = frozenset("""
         p br h1 h2 h3 h4 h5 h6 div span section article header footer nav
@@ -76,7 +76,8 @@ class _PreviewParser(HTMLParser):
         self.formula_text = self.small if c.handbook else _TEXT
         for tag in ("caption", "figcaption"):
             self.styles[tag] = (font + f"font-size:{c.caption}pt;font-weight:{700 if c.bold else 400};"
-                                "text-align:center;text-indent:0;margin:4pt 0;"
+                                "text-align:center;text-indent:0;mso-char-indent-count:0;margin:4pt 0;"
+                                + ("caption-side:top;page-break-after:avoid;" if tag == "caption" else "")
                                 + ("line-height:normal;" if c.handbook else ""))
         if c != DEFAULT:
             text = font + f"font-size:{c.size}pt;color:#111;"
@@ -99,6 +100,7 @@ class _PreviewParser(HTMLParser):
         self.hidden = None
         self.clipboard = clipboard
         self.tables = []
+        self.caption_tag = None
         self.list_level = 0
         self.non_body_depth = 0
         self.math_depth = 0
@@ -155,11 +157,10 @@ class _PreviewParser(HTMLParser):
             self.parts.append(f' align="{align}" valign="{vertical}"')
             font = (f"font-family:'{fmt.latin}','{fmt.font}',serif;mso-fareast-font-family:{fmt.font};"
                     f"font-size:{self.cfg.cell}pt;font-weight:{'bold' if fmt.bold else 'normal'};"
-                    f"font-style:{'italic' if fmt.italic else 'normal'};text-align:{align};text-indent:0;")
+                    f"font-style:{'italic' if fmt.italic else 'normal'};text-align:{align};"
+                    + ("line-height:normal;" if self.cfg.handbook else "") + "text-indent:0;")
             self.cells.append((align, font))
             style = font + f"vertical-align:{vertical};padding:4pt {self.cfg.cell_padding_pt}pt;"
-            if self.cfg.handbook:
-                style += "line-height:normal;"
             if self.cfg.table == TABLES[0]:
                 style += "border:solid #b8c3cf .75pt;"
             elif self.cfg.table == TABLES[1] and tag == "th":
@@ -171,6 +172,10 @@ class _PreviewParser(HTMLParser):
             style = f"font-family:'{self.cfg.latin}','Cambria Math',math;"
         if tag == "p" and (self.list_level or self.tables):
             style = _TEXT + _LINE + "margin:0 0 2pt;"
+        if tag in ("caption", "figcaption"):
+            self.caption_tag = tag
+        elif self.caption_tag and tag == "p":
+            style = self.styles[self.caption_tag]
         cell_text = tag in ("p", "li") and self.cells and not any(self.tables)
         if cell_text:
             align, font = self.cells[-1]
@@ -204,7 +209,7 @@ class _PreviewParser(HTMLParser):
                 self.parts.append(' href="%s"' % html.escape(value))
             if name in self.attrs or (name == "class" and (value in ("md2word-equation", "mdw-ref") or re.fullmatch(r"mdw-\d+", value))):
                 self.parts.append(' %s="%s"' % (name, html.escape(value)))
-            elif name == "style" and not ordinary_cell and not cell_text:
+            elif name == "style" and not ordinary_cell and not cell_text and not self.caption_tag:
                 align = re.search(r"text-align:\s*(left|right|center)\b", value)
                 if align:
                     self.parts.append(' align="%s"' % align[1])
@@ -249,6 +254,8 @@ class _PreviewParser(HTMLParser):
                 self.prose_style = None
             if tag == "h1":
                 self.chapter_style = None
+            if tag in ("caption", "figcaption"):
+                self.caption_tag = None
             if tag == "math":
                 self.math_depth = max(0, self.math_depth - 1)
             if tag in self.non_body:
@@ -424,8 +431,26 @@ _SIMPLE_CELL = re.compile(
     r'((?:(?!</?t[dh]\b|<(?:p|div|ul|ol|table|pre)\b).)+)(?=</t[dh]>)', re.I | re.S)
 
 
+# Word 粘贴时可能忽略 caption 和 figcaption 的样式。用独立段落保留题注格式。
+_CAPTION_HTML = re.compile(
+    r'(?P<table><table\b[^>]*>\s*)?'
+    r'<(?P<tag>caption|figcaption)\b[^>]*\bstyle="(?P<style>[^"]*)"[^>]*>'
+    r'(?P<text>.*?)</(?P=tag)>', re.I | re.S)
+
+
+def _word_caption(match):
+    style = match["style"]
+    content = re.sub(r'</?p\b[^>]*>', '', match["text"], flags=re.I).strip()
+    kind = "table" if match["tag"].lower() == "caption" else "figure"
+    chars = style.split("text-align:", 1)[0]
+    return (f'<p class="md2word-{kind}-caption" align="center" style="{style}">'
+            f'<span style="{chars}">{content}</span></p>' + (match["table"] or ""))
+
+
 def word_clipboard_layout(document):
     """在生成 CF_HTML 偏移量之前补全 Word 粘贴时需要的表格和段落属性。"""
+    if "<caption" in document or "<figcaption" in document:
+        document = _CAPTION_HTML.sub(_word_caption, document)
     if '<table' not in document:
         return document
     document = _SIMPLE_CELL.sub(

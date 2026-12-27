@@ -226,8 +226,8 @@ MATH_FENCE = re.compile(r"^ *(?:\x60{3,}|~{3,})math\s*\n")
 TAG = re.compile(r"\\tag\s*\{([^{}]*)\}")
 LABEL = re.compile(r"\\label\s*\{([^{}]+)\}")
 CAPLABEL = re.compile(r"\{#((?:fig|tbl):[-\w.:]+)\}")
-_CAPTION_NUMBER = re.compile(r"([图表])\s*(\d+(?:[-.－–—．]\d+)*)")
-_TABLE_RULE = re.compile(r"^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$")
+CAPTION_NUMBER = re.compile(r"([图表])\s*(\d+(?:[-.－–—．]\d+)*)")
+_TABLE_RULE = re.compile(r"^\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$")
 
 
 def _plain_caption(line):
@@ -243,13 +243,13 @@ def _manual_caption(line, label):
     if line.startswith(("    ", "\t")):
         return None
     title = _plain_caption(line)
-    match = _CAPTION_NUMBER.match(title)
+    match = CAPTION_NUMBER.match(title)
     if not match or match[1] != label:
         return None
     tail = title[match.end():]
     # “表 1 给出了……”等正文引用不能变成题名。
     if (not tail.strip() or re.search(r"[。！？!?；;]", tail)
-            or re.match(r"^\s*(?:所示|列出|给出|展示|显示|说明了|可见|中的|为本|是本)", tail)):
+            or re.match(r"^\s*(?:所示|列出|给出|展示|显示|说明了|可见|中的|为本|是本|中[的可]|和表|与表)", tail)):
         return None
     return title
 
@@ -267,12 +267,15 @@ def caption_groups(text):
                      if m["code"] or m["eq"])
     span = next(protected, None)
     groups = []
+    def begins_table(i):
+        return (0 <= i < len(lines)-1 and "|" in lines[i] and "|" in lines[i+1]
+                and _TABLE_RULE.fullmatch(lines[i+1].strip()))
+
     for i, line in enumerate(lines):
         if not line.strip():
             continue
         first = line.lstrip()
-        if not (first.startswith("![") or (i and "|" in line and "|" in lines[i-1]
-                                            and _TABLE_RULE.fullmatch(line))):
+        if not (first.startswith("![") or begins_table(i-1)):
             continue
         while span and span[1] <= starts[i]:
             span = next(protected, None)
@@ -299,26 +302,35 @@ def caption_groups(text):
                 prev -= 1
             while after < len(lines) and not lines[after].strip():
                 after += 1
-            table = "\n".join(lines[a:b+1])
             if prev >= 0 and re.match(r"^(?:Table)?:[ \t]", lines[prev]):
+                replacement = lines[prev] + "\n\n" + "\n".join(lines[a:b+1])
                 a = prev
-                replacement = lines[a] + "\n\n" + table
             else:
                 if after < len(lines) and re.match(r"^(?:Table)?:[ \t]", lines[after]):
                     continue
                 title = _manual_caption(lines[prev], "表") if prev >= 0 else None
+                table_start, table_end = a, b
                 if title:
                     a = prev
                 elif after < len(lines):
+                    following = after + 1
+                    while following < len(lines) and not lines[following].strip():
+                        following += 1
+                    if begins_table(following):
+                        continue  # 两表之间的表题优先归给下方的表
                     title = _manual_caption(lines[after], "表")
                     b = after
                 if not title:
                     continue
-                replacement = ": " + title + "\n\n" + table
+                replacement = ": " + title + "\n\n" + "\n".join(lines[table_start:table_end+1])
+            if a and lines[a-1].strip() and not lines[a-1].startswith(":::"):
+                replacement = "\n" + replacement
         start, end = starts[a], starts[b] + len(lines[b].rstrip("\r"))
         if not groups or start >= groups[-1][1]:
             groups.append((start, end, replacement))
     return groups
+
+
 REF = re.compile(r"\\(eq)?ref\{([^{}]+)\}")
 
 
@@ -507,7 +519,7 @@ def prepare(text, layout, *, docx=False, equations=None):
             title = CAPLABEL.sub("", title).strip()
             label = "图" if kind == "fig" else "表"
             title = _plain_caption(title)
-            existing = _CAPTION_NUMBER.match(title)
+            existing = CAPTION_NUMBER.match(title)
             if existing and existing[1] != label:
                 existing = None
             value = existing[0] if existing else label + number

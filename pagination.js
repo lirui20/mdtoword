@@ -264,7 +264,8 @@
           }
         }
         const target = event.target.closest("math");
-        const initial = target || (cell && !cell.closest(".md2word-equation") ? cell : box).querySelector("math");
+        const caption = event.target.closest("caption,figcaption");
+        const initial = target || (caption || (cell && !cell.closest(".md2word-equation") ? cell : box)).querySelector("math");
         // 相邻公式没有空行时，按点中的公式定位，避免把邻近公式一并交给编辑框。
         if (target?.getAttribute("display") === "block" && !begin && end === old.length) {
           const displayed = Array.from(box.querySelectorAll('math[display="block"]'));

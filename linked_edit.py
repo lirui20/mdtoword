@@ -17,7 +17,8 @@ def blocks(source):
             i += 1
         if i < len(protected) and protected[i][0] <= sep.start():
             continue
-        if re.compile(r"(?:Table)?:[ \t]").match(source, sep.end()):
+        if (re.compile(r"(?:Table)?:[ \t]").match(source, sep.end())
+                and not (i < len(protected) and protected[i][0] == sep.end())):
             continue
         if source[start:sep.start()].strip():
             spans.append((start, sep.start()))

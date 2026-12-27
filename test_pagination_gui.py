@@ -407,7 +407,7 @@ def run():
             dlg.fields["numbering"].SetStringSelection("全文连续")
             dlg._number_preview()
             assert "(1)" in dlg.example.Label and not dlg.fields["chapter"].IsEnabled()
-        linked = "# 标题\n\n初始文字\n\n| 键 | 值 |\n|---|---|\n| 参数 | 12 |\n\n$$a=b$$"
+        linked = "# 标题\n\n初始文字\n\n**表 1 参数**\n\n| 键 | 值 |\n|---|---|\n| 参数 | 12 |\n\n$$a=b$$"
         f.txt_md.SetValue(linked)
         card.btn_link._emit()
         def ready():
@@ -416,6 +416,7 @@ def run():
             ok, value = v.RunScript("!!document.querySelector('main.editing .mdw-1 p') && !document.querySelector('textarea')")
             return ok and value == "true"
         yield from wait(ready)
+        assert js("return document.querySelector('.mdw-2 caption').textContent.includes('参数')")
         for selector, value, prev in [(".mdw-1 p","中文修订🔥","初始文字"),
                                       (".mdw-2 tbody td:last-child"," 395 "," 12 "),
                                       (".mdw-3","$$x=y$$","$$a=b$$")]:

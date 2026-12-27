@@ -238,9 +238,61 @@ class ConversionTests(unittest.TestCase):
             cell = next(doc.iter(W+"tc"))
             self.assertEqual(next(cell.iter(W+"sz")).get(W+"val"), str(int(sizes[4]*2)))
             rich = app._build_cf_html(app.clipboard_html(raw, layout)).decode("utf8")
-            for html in (preview_page(raw, settings=layout), rich):
+            for copied, html in enumerate((preview_page(raw, settings=layout), rich)):
                 for tag, size in zip(("p","h1","h2","h3","td","caption","figcaption"), (*sizes,sizes[5])):
-                    self.assertIn(f"font-size:{size}pt;", re.search(fr"<{tag}\b[^>]*>", html)[0])
+                    pattern = fr"<{tag}\b[^>]*>"
+                    if copied and tag in ("caption", "figcaption"):
+                        kind = "table" if tag == "caption" else "figure"
+                        pattern = fr'<p class="md2word-{kind}-caption"[^>]*>'
+                    self.assertIn(f"font-size:{size}pt;", re.search(pattern, html)[0])
+
+    def test_handbook_manual_captions(self):
+        from preview import preview_page
+        cfg = self.opts.layout = dataclasses.replace(thesis.PRESETS[thesis.DESIGN_2019],
+                                                      resource=self.opts.layout.resource)
+        table = "| 参数 | 符号 | 设定值 |\n|---|---|---|\n| 脉宽 | $t$ | 5 ms |"
+        title = "表 1　贯穿全文的相干脉冲雷达算例参数"
+        expected = title.replace("表 1", "表1")
+        for label in (title, "**"+title+"**", "### "+title, ": "+title):
+            source = "正文段落。\n\n" + label + "\n\n" + table
+            spans = linked_edit.blocks(source)
+            self.assertEqual([source[a:b] for a,b in spans], ["正文段落。", label+"\n\n"+table])
+            self.assertIn(": "+expected+"\n\n"+table, thesis.prepare(source, cfg)[0])
+        for prose in ("表 1 给出了参数", "表 1 中的参数如下。"):
+            self.assertEqual(thesis.caption_groups(prose+"\n\n"+table), [])
+        self.assertFalse(thesis.caption_groups("~~~\n"+title+"\n\n"+table+"\n~~~"))
+        pair = table + "\n\n" + title + "\n\n" + table
+        self.assertEqual(thesis.caption_groups(pair)[0][0], len(table)+2)
+        source = "**"+title+"**\n\n"+table+"\n\n![](logo/logo.png)\n\n**图 1 示意图**"
+        md = self.root / "题注.md"
+        md.write_text(source, encoding="utf8")
+        raw = app._run_markdown_conversion([self.pandoc,str(md),"-t","html","--mathml",
+                                            "--wrap=none",*self.opts],settings=cfg).stdout
+        raw = embed_images(raw, md, cfg.resource)
+        page = preview_page(raw, settings=cfg)
+        rich = app._build_cf_html(app.clipboard_html(raw, cfg)).decode()
+        self.assertIn("</p><table", rich)
+        self.assertLess(rich.index("<img"), rich.index("md2word-figure-caption"))
+        self.export(source)
+        with ZipFile(self.dst) as z:
+            body = ET.fromstring(z.read("word/document.xml")).find(W+"body")
+        self.assertEqual(body[1].tag, W+"tbl")
+        for kind, tag, title in (("table","caption",expected), ("figure","figcaption","图1　示意图")):
+            p = re.search(fr'<p class="md2word-{kind}-caption" align="center"[^>]*>.*?</p>', rich)[0]
+            self.assertIn(title, p)
+            for markup in (re.search(fr'<{tag}\b[^>]*>', page)[0], p):
+                for rule in ("font-size:10.5pt;", "font-weight:700;", "text-align:center;",
+                             "text-indent:0;", "line-height:normal;", "mso-fareast-font-family:宋体;"):
+                    self.assertIn(rule, markup)
+            para = next(p for p in body.findall(W+"p") if "".join(p.itertext()) == title)
+            self.assertEqual(next(para.iter(W+"jc")).get(W+"val"), "center")
+            self.assertEqual(next(para.iter(W+"ind")).get(W+"firstLineChars"), "0")
+            self.assertEqual(next(para.iter(W+"spacing")).get(W+"line"), "240")
+            for run in para.iter(W+"r"):
+                self.assertEqual(next(run.iter(W+"sz")).get(W+"val"), "21")
+                self.assertEqual(next(run.iter(W+"b")).get(W+"val"), "1")
+                fonts = next(run.iter(W+"rFonts"))
+                self.assertEqual((fonts.get(W+"eastAsia"), fonts.get(W+"ascii")), ("宋体","Times New Roman"))
 
     def test_mixed_titles_in_every_preset(self):
         from preview import preview_page
