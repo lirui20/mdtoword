@@ -69,7 +69,7 @@ def _styles(raw, cfg):
         child(run, "color", val=color)
         child(run, "sz", val=int(size * 2))
 
-    colour = "000000" if cfg.thesis else "202B38"
+    colour = "000000"
     font(styles["Normal"], cfg.latin, cfg.font, cfg.size, colour)
     line = int(cfg.line * 20)
     rule = "exact" if cfg.fixed else "atLeast"
@@ -97,7 +97,7 @@ def _styles(raw, cfg):
                 jc = child(props, "jc", val="center" if level == 1 else "left")
                 props.remove(jc)
                 props.insert(next((i for i, el in enumerate(props) if el.tag == W+"outlineLvl"), len(props)), jc)
-            font(style, cfg.latin, cfg.heading, size, "000000" if cfg.thesis else "233D57", bold=True)
+            font(style, cfg.latin, cfg.heading, size, "000000", bold=True)
         else:
             run = child(style, "rPr")
             fonts = child(run, "rFonts")
@@ -283,13 +283,11 @@ def _table(tbl, total, default, cfg):
                 index = end
                 continue
             if not equation and cfg.table != TABLES[0]:
-                edges = child(tc, "tcBorders")
-                for side in ("top", "left", "bottom", "right"):
-                    outer = (side=="top" and row is rows[0]) or (side=="bottom" and row is rows[-1])
-                    if cfg.table == TABLES[1] and (outer or (side=="bottom" and header)):
-                        child(edges, side, val="single", sz=12 if outer else 6, color="000000")
-                    else:
-                        child(edges, side, val="nil")
+                # 外侧横线只由 tblBorders 绘制。再次写入单元格会让 Word 显示双线。
+                for edges in tc.findall(W+"tcBorders"):
+                    tc.remove(edges)
+                if cfg.table == TABLES[1] and header and row is not rows[-1]:
+                    child(child(tc, "tcBorders"), "bottom", val="single", sz=6, color="000000")
             if equation and index == 2:
                 child(tc, "noWrap", val=1)
             child(tc, "vAlign", val="center" if equation else formats[header].vertical)
@@ -400,8 +398,7 @@ def apply_layout(files, default, settings=None):
         child(section, "pgSz", w=PAGE_WIDTH, h=PAGE_HEIGHT)
         margins = {key: round(getattr(cfg, key) * 1440 / 2.54)
                    for key in ("left", "right", "top", "bottom", "gutter")}
-        child(section, "pgMar", header=850 if cfg.thesis else 720,
-              footer=992 if cfg.handbook else (850 if cfg.thesis else 720), **margins)
+        child(section, "pgMar", header=850, footer=992, **margins)
         total = PAGE_WIDTH - sum(margins[k] for k in ("left", "right", "gutter"))
         # Pandoc 缺少此设置时，Word 会以旧版兼容模式重新计算表格宽度。
         settings = files["word/settings.xml"]
@@ -410,7 +407,8 @@ def apply_layout(files, default, settings=None):
                       b'w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>')
             files["word/settings.xml"] = settings.replace(b"<w:rsids", compat + b"<w:rsids", 1)
         # 只将短说明与紧接的独立公式绑定，不把长段、连续公式一起推到下一页。
-        for previous, following in zip(body, list(body)[1:]):
+        for index in range(1, len(body)):
+            previous, following = body[index-1], body[index]
             if previous.tag != W + "p" or previous.find(M + "oMathPara") is not None:
                 continue
             if not ((following.tag == W + "p" and following.find(M + "oMathPara") is not None)
@@ -422,7 +420,8 @@ def apply_layout(files, default, settings=None):
                 child(props, "keepNext")
                 child(props, "keepLines")
         in_references = False
-        for index, p in enumerate(body):
+        first_content = next((el for el in body if el.tag in (W+"p", W+"tbl")), None)
+        for p in body:
             if p.tag != W+"p":
                 continue
             pr = _props(p, "pPr")
@@ -434,8 +433,7 @@ def apply_layout(files, default, settings=None):
                 if title in ("参考文献", "致谢"):
                     for run in p.iter(W+"r"):
                         child(_props(run, "rPr"), "b", val=0)
-            if index and cfg.chapter_break and name == "Heading1" and any(
-                    el.tag in (W+"p", W+"tbl") for el in body[:index]):
+            if cfg.chapter_break and name == "Heading1" and p is not first_content:
                 child(pr, "pageBreakBefore")
             if name in ("ImageCaption", "TableCaption", "Caption"):
                 captions.append(p)

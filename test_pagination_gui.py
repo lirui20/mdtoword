@@ -25,8 +25,11 @@ def run():
     app = wx.App(False)
     system_clipboard = wx.TheClipboard
     f = m.MainFrame()
-    from thesis import DEFAULT
-    f.layout = DEFAULT
+    from dataclasses import replace
+    from thesis import DEFAULT, HANDBOOK, NUMBERS, SEPARATORS, load_layout
+    assert f.layout == load_layout()
+    manual = replace(HANDBOOK, numbering=NUMBERS[0])
+    f.layout = manual
     card = f.preview
     assert not card.basic
     v = card.view
@@ -335,7 +338,6 @@ def run():
         assert f.notice.GetLabel() == "转换成功，已复制到剪贴板" and f.notice.IsShown()
         print("PASS clipboard failure and fresh success", flush=True)
         # 用正文的实际段落框核对三线表边界，单独检查短中文参数不会只剩一个字换行。
-        from dataclasses import replace
         from thesis import TABLES
         f.layout = replace(DEFAULT, table=TABLES[1])
         f.txt_md.SetValue("| 参数 | 符号 | 设定值 | 用途 |\n|---|---|---|---|\n"
@@ -357,7 +359,7 @@ def run():
         host.remove(); return values;""" % json.dumps(copies[-1][0]))
         print("Three-line table vs body: left, right (px), first cell lines", edges, flush=True)
         assert all(abs(a)<1 and abs(b)<1 and lines==1 for a,b,lines in edges), edges
-        f.layout = DEFAULT
+        f.layout = manual
         f.txt_md.SetValue("# 机械设计\n\n标题后的首段\n\n含 $x$ 的正文\n\n$$y=1$$\n\n" + "长段测试" * 680)
         f.btn_md_convert._emit()
         yield from wait(lambda: not f.busy and '第' in card.note.Label)
@@ -367,7 +369,7 @@ def run():
             return [style.fontFamily,style.textIndent,ps.map(p=>getComputedStyle(p).textIndent),
                     ps.map(p=>getComputedStyle(p).textAlign)]""")
         print('Heading and paragraph indents',metrics,flush=True)
-        assert 'SimHei' in metrics[0] and metrics[1]=='0px'
+        assert '宋体' in metrics[0] and metrics[1]=='0px'
         assert metrics[2][:4]==['32px','32px','0px','32px']
         assert metrics[2][4:] and all(x=='0px' for x in metrics[2][4:])
         assert metrics[3][2] == "center"
@@ -375,9 +377,48 @@ def run():
         from layout_dialog import LayoutDialog
         from thesis import PRESETS, FONT_FIELDS, FONT_SIZES
         with LayoutDialog(f, f.layout) as dlg:
+            assert dlg.presets.GetStrings() == list(PRESETS)
+            assert set(dlg._pages) == {0} and dlg.result() == f.layout
+            unvisited = replace(HANDBOOK, cell=14, chapter=8, left=3.65, caption=12, resource=temp.name)
+            # 预建进行到一半时切预设、立即打开图片页，未完成的控件不能覆盖保存值。
+            dlg._advance_page(1)
+            dlg._advance_page(4)
+            dlg.set_layout(unvisited)
+            assert dlg.result() == unvisited and "resource" not in dlg.fields
+            dlg.SetPosition((-5000,-5000))
+            dlg.ShowWithoutActivating()
+            dlg.book.SetSelection(4)
+            assert dlg.fields["resource"].GetPath() == temp.name
+            yield from wait(lambda: len(dlg._pages) == dlg.book.PageCount)
+            for index in (2, 4, 3, 1, 0):
+                dlg.book.SetSelection(index)
+                assert index in dlg._pages and dlg.result() == unvisited, (index, dlg.result())
+            assert len(dlg.fields) == 39 and not dlg._builders
+            dlg.fields["line"].SetValue(27)
+            dlg.Hide()
+            dlg.reset(DEFAULT)
+            assert dlg.result() == DEFAULT and dlg.book.Selection == 0
+            print("PASS partial build, rapid tab switch, idle preparation and cancel", flush=True)
             dlg.set_layout(DEFAULT)
+            dlg.fields["line"].SetValue(24)
+            def choose(layout):
+                dlg.presets.SetStringSelection(layout.preset)
+                event = wx.CommandEvent(wx.EVT_COMBOBOX.typeId, dlg.presets.Id)
+                dlg.presets.ProcessEvent(event)
+                assert dlg.result().preset == layout.preset
+            choose(HANDBOOK)
+            dlg.fields["line"].SetValue(26)
+            choose(DEFAULT)
+            assert dlg.result().line == 24
+            dlg._restore(None)
+            assert dlg.result() == DEFAULT
+            choose(HANDBOOK)
+            assert dlg.result().line == 26
+            dlg._restore(None)
+            assert dlg.result() == HANDBOOK
+            print("PASS switch, edit and restore both presets independently", flush=True)
             assert [dlg.fields[k].GetStringSelection() for k in FONT_FIELDS] == [
-                "小四", "小二", "三号", "四号", "小四", "五号"]
+                "小四", "小三", "四号", "小四", "五号", "五号"]
             for label, points in FONT_SIZES.items():
                 for key in FONT_FIELDS:
                     assert dlg.fields[key].SetStringSelection(label)
@@ -395,7 +436,9 @@ def run():
             assert dlg.fields["body_align"].GetStringSelection() == "两端对齐"
             dlg.fields["body_align"].SetStringSelection("左对齐")
             assert dlg.result().body_align == "左对齐"
-            dlg.set_layout(DEFAULT)
+            dlg.set_layout(HANDBOOK)
+            assert dlg.auto.GetValue()
+            dlg.set_layout(manual)
             assert not dlg.auto.GetValue()
             dlg.auto.SetValue(True)
             dlg._number_preview()
@@ -512,7 +555,7 @@ def run():
         yield from wait(ready)
         yield from wait(lambda: js('return document.querySelector("main").textContent.includes("从左侧更新")'))
         # A burst of typing must coalesce into one render and show the newest revision.
-        f.layout = list(PRESETS.values())[2]
+        f.layout = replace(HANDBOOK, separator=SEPARATORS[1])
         calls = []
         original_render = f._run_pandoc_html
         def counted(*args):
@@ -539,7 +582,18 @@ def run():
         yield from wait(lambda: '第' in card.note.Label)
         print('PASS linked editor Chinese text, emoji, table, math, reverse sync and pagination',flush=True)
         from test_thesis import RADAR
-        f.layout = list(PRESETS.values())[1]
+        f.layout = HANDBOOK
+        sample_title = r"### 表 2 不同检测算法在多工况下的性能对比（$P_{\mathrm{fa}} = 10^{-5},\; N_{\mathrm{ref}} = 24$）"
+        f.txt_md.SetValue(sample_title + "\n\n| 检测算法 | 概率 |\n| --- | --- |\n| CA-CFAR | $P_d$ |")
+        f.btn_md_convert._emit()
+        yield from wait(lambda: not f.busy and '第' in card.note.Label)
+        assert js("""const title=document.querySelector('main table caption');
+            if (!title || !title.querySelector('math')) return false;
+            const css=getComputedStyle(title);
+            return css.textAlign==='center' && css.fontSize==='14px' && css.fontWeight==='700'
+              && !document.querySelector('main h3') && title.innerText.includes('不同检测算法');""")
+        assert 'md2word-table-caption' in copies[-1][0] and '不同检测算法' in copies[-1][0]
+        print("PASS table 2 with inline math, 10.5pt, centered, CF_HTML", flush=True)
         f.txt_md.SetValue(RADAR)
         card.btn_link._emit()
         yield from wait(ready)
@@ -638,7 +692,8 @@ def run():
             src.write_text("# 数据\n\n![试验图](plot.png)", encoding="utf8")
             if folder == "A":
                 (src.parent/"plot.png").write_bytes((Path(__file__).parent/"logo/logo.png").read_bytes())
-            f._add_entry(str(src), folder)
+            assert f._add_entry(str(src), folder)
+            assert not f._add_entry(str(src), folder)
         f.btn_convert._emit()
         yield from wait(lambda: not f.busy and not f._preview_running)
         assert f._failed_jobs == [str(src)] and f.btn_retry.IsEnabled(), f.log_ctrl.GetValue()

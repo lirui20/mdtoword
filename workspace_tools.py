@@ -17,6 +17,7 @@ from preview import preview_page
 class WorkspaceTools:
     def init_tools(self):
         self.layout = load_layout()
+        self._layout_dialog = None
         self._number_overrides = {}
         self._equations = EquationPlan()
         self._version = 0
@@ -34,14 +35,23 @@ class WorkspaceTools:
         self.Bind(wx.EVT_TIMER, self._start_refresh, self._refresh_timer)
 
     def on_layout(self, _event):
-        with LayoutDialog(self, self.layout) as dlg:
-            if dlg.ShowModal() != wx.ID_OK:
-                return
-            layout = dlg.result()
+        dlg = self._layout_dialog
+        if not dlg:
+            self._layout_dialog = dlg = LayoutDialog(self, self.layout)
+        elif dlg.IsModal():
+            return
+        else:
+            dlg.reset(self.layout)
+        if dlg.ShowModal() != wx.ID_OK:
+            return
+        layout = dlg.result()
         try:
-            save_layout(layout)
+            save_layout(layout, dlg.drafts)
         except OSError as exc:
             wx.MessageBox(str(exc), "排版设置保存失败", wx.ICON_ERROR, self)
+            return
+        if layout == self.layout:
+            self.notice.notify("排版设置已保存")
             return
         if any(getattr(layout, k) != getattr(self.layout, k)
                for k in ("numbering", "start", "chapter_mode", "chapter", "separator")):

@@ -1,5 +1,6 @@
 """给预览与 Word 剪贴板生成相同的段落结构和内联格式。"""
 
+import base64
 import html
 from html.parser import HTMLParser
 import re
@@ -10,18 +11,12 @@ from thesis import DEFAULT, ALIGN, TABLES, note_paragraph
 # 预览页的样式表只保留画布、滚动和浏览器专用的显示细节。
 _TEXT = ("font-family:'Times New Roman',SimSun,serif;mso-fareast-font-family:宋体;"
          "font-size:12pt;color:#202b38;")
-_HEADING = ("font-family:'Times New Roman',SimHei,'黑体',sans-serif;mso-fareast-font-family:黑体;"
-            "font-weight:bold;color:#233d57;text-indent:0;margin:12pt 0 6pt;")
 # Word 的百分比行距以字体的单倍行高为基准，浏览器则以字号为基准。
 # 统一使用磅值并允许行高扩展，避免分式、根号被固定行距裁切。
 _LINE = "line-height:21pt;mso-line-height-rule:at-least;"
 _BLOCK = _TEXT + _LINE + "margin:0 0 8pt;"
 _INDENT = "text-indent:2em;mso-char-indent-count:2.0;"
 _STYLES = {
-    **{"h%d" % i: _HEADING + "font-size:%spt;line-height:%dpt;" % (size, round(size * 1.5))
-       for i, size in enumerate(DEFAULT.sizes, 1)},
-    "p": _BLOCK,
-    "li": _TEXT + _LINE + "margin:0 0 2pt;",
     "ul": "margin:0 0 8pt;padding-left:36pt;",
     "ol": "margin:0 0 8pt;padding-left:36pt;",
     "blockquote": _BLOCK + "border-left:2pt solid #b2c4d5;padding-left:12pt;color:#54677a;",
@@ -35,6 +30,40 @@ _STYLES = {
 _TABLE_STYLE = ("width:100%;mso-width-percent:1000;"
                 "margin:8pt auto;border-collapse:collapse;table-layout:fixed;"
                 "mso-table-layout-alt:fixed;mso-table-lspace:0pt;mso-table-rspace:0pt;")
+
+
+def _image_size(attr, src, cfg):
+    """把 Pandoc 输出的安全长度转换成 Word 能识别的绝对尺寸。"""
+    usable = max(1, 21 - cfg.left - cfg.right - cfg.gutter) * 72 / 2.54
+    limit = usable * cfg.image / 100
+    units = {"cm":72/2.54, "mm":72/25.4, "in":72, "pt":1, "px":.75, "%":usable/100}
+    def length(name):
+        style = re.search(r"(?:^|;)\s*"+name+r"\s*:\s*([^;]+)", attr.get("style") or "", re.I)
+        token = style[1] if style else attr.get(name)
+        m = re.fullmatch(r"\s*(\d{1,6}(?:\.\d+)?)\s*(cm|mm|in|pt|px|%)?\s*", token or "", re.I)
+        return float(m[1]) * units[(m[2] or "px").lower()] if m else 0
+
+    width, height = length("width"), length("height")
+    if not width and not height and src.startswith("data:"):
+        # 只读图片头，避免对大图进行二次解码。Word 不支持 max-width。
+        try:
+            start = src.index(",")+1
+            head = base64.b64decode(src[start:start+44])
+            if head.startswith(b"\x89PNG"):
+                width = int.from_bytes(head[16:20], "big") * .75
+            elif head.startswith(b"GIF"):
+                width = int.from_bytes(head[6:8], "little") * .75
+        except ValueError:
+            pass
+    if not width and not height:
+        return "", ""
+    scale = min(1, limit / width) if width else 1
+    attrs, css = "", ""
+    for key, val in (("width", width), ("height", height)):
+        if val:
+            attrs += f' {key}="{max(1,round(val*scale/.75))}"'
+            css += f"{key}:{val*scale:.3f}pt;"
+    return attrs, css
 
 
 class _PreviewParser(HTMLParser):
@@ -61,10 +90,9 @@ class _PreviewParser(HTMLParser):
         super().__init__()
         self.cfg = settings
         self.parts = []
+        self.preview_changes = {}
         self.styles = dict(_STYLES)
         self.styles["table"] = _TABLE_STYLE
-        self.block = _BLOCK
-        self.indent = _INDENT
         self.cells = []
         self.formats = {key: settings.cell_format(key == "th") for key in ("th", "td")}
         self.first_heading = True
@@ -79,23 +107,22 @@ class _PreviewParser(HTMLParser):
                                 "text-align:center;text-indent:0;mso-char-indent-count:0;margin:4pt 0;"
                                 + ("caption-side:top;page-break-after:avoid;" if tag == "caption" else "")
                                 + ("line-height:normal;" if c.handbook else ""))
-        if c != DEFAULT:
-            text = font + f"font-size:{c.size}pt;color:#111;"
-            rule = "exactly" if c.fixed else "at-least"
-            self.block = text + f"line-height:{c.line}pt;mso-line-height-rule:{rule};margin:0 0 {c.after}pt;"
-            self.indent = f"text-indent:{c.indent}em;mso-char-indent-count:{c.indent}.0;"
-            self.styles["p"] = self.styles["li"] = self.block
-            for index, size in enumerate(c.sizes):
-                before, after = c.gap[index] if index < 3 else (12, 6)
-                self.styles[f"h{index+1}"] = (f"font-family:'{c.latin}','{c.heading}',serif;"
-                    f"mso-fareast-font-family:{c.heading};font-size:{size}pt;"
-                    f"font-weight:bold;margin:{before}pt 0 {after}pt;text-indent:0;"
-                    f"line-height:{c.line if c.fixed else round(size*1.5)}pt;color:#111;")
-                if c.handbook:
-                    self.styles[f"h{index+1}"] += ("text-align:center;" if not index else "text-align:left;")
-                    if c.fixed:
-                        self.styles[f"h{index+1}"] += "mso-line-height-rule:exactly;"
-            self.styles["figure"] = "margin:8pt 0;text-align:" + ("center","left","right")[ALIGN.index(c.align)] + ";"
+        text = font + f"font-size:{c.size}pt;color:#000;"
+        rule = "exactly" if c.fixed else "at-least"
+        self.block = text + f"line-height:{c.line}pt;mso-line-height-rule:{rule};margin:0 0 {c.after}pt;"
+        self.indent = f"text-indent:{c.indent}em;mso-char-indent-count:{c.indent}.0;"
+        self.styles["p"] = self.styles["li"] = self.block
+        for index, size in enumerate(c.sizes):
+            before, after = c.gap[index] if index < 3 else (12, 6)
+            self.styles[f"h{index+1}"] = (f"font-family:'{c.latin}','{c.heading}',serif;"
+                f"mso-fareast-font-family:{c.heading};font-size:{size}pt;"
+                f"font-weight:bold;margin:{before}pt 0 {after}pt;text-indent:0;"
+                f"line-height:{c.line if c.fixed else round(size*1.5)}pt;color:#000;")
+            if c.handbook:
+                self.styles[f"h{index+1}"] += ("text-align:center;" if not index else "text-align:left;")
+                if c.fixed:
+                    self.styles[f"h{index+1}"] += "mso-line-height-rule:exactly;"
+        self.styles["figure"] = "margin:8pt 0;text-align:" + ("center","left","right")[ALIGN.index(c.align)] + ";"
 
         self.hidden = None
         self.clipboard = clipboard
@@ -117,10 +144,14 @@ class _PreviewParser(HTMLParser):
             attr = dict(attrs)
             alt = html.escape(attr.get("alt") or "未加载")
             src = attr.get("src") or ""
-            if (re.match(r"^data:image/(png|jpeg|gif|webp|bmp);base64,", src, re.I)
-                    or (self.clipboard and re.match(r"^https?://", src, re.I))):
-                self.parts.append('<img style="max-width:%d%%;height:auto" src="%s" alt="%s">' %
-                                  (self.cfg.image, html.escape(src), alt))
+            remote = self.clipboard and re.match(r"^https?://", src, re.I)
+            if remote:
+                self.preview_changes[len(self.parts)] = "[图片：%s]" % alt
+            if remote or re.match(r"^data:image/(png|jpeg|gif|webp|bmp);base64,", src, re.I):
+                dims, css = _image_size(attr, src, self.cfg)
+                height = "" if "height:" in css else "height:auto;"
+                self.parts.append(f'<img{dims} style="{css}max-width:{self.cfg.image}%;{height}" '
+                                  f'src="{html.escape(src)}" alt="{alt}">')
             else:
                 self.parts.append("[图片：%s]" % alt)
             return
@@ -144,7 +175,7 @@ class _PreviewParser(HTMLParser):
             self.first_heading = False
         ordinary_cell = tag in ("th", "td") and not any(self.tables)
         if tag == "table" and not any(self.tables) and self.cfg.table == TABLES[1]:
-            style += "border-top:1.5pt solid #111;border-bottom:1.5pt solid #111;"
+            style += "border-top:1.5pt solid #000;border-bottom:1.5pt solid #000;"
         if ordinary_cell:
             fmt = self.formats[tag]
             align = fmt.align
@@ -164,14 +195,18 @@ class _PreviewParser(HTMLParser):
             if self.cfg.table == TABLES[0]:
                 style += "border:solid #b8c3cf .75pt;"
             elif self.cfg.table == TABLES[1] and tag == "th":
-                style += "border-bottom:.75pt solid #111;"
+                style += "border-bottom:.75pt solid #000;"
         if tag == "math":
             self.math_depth += 1
             self.parts.append(' xmlns="http://www.w3.org/1998/Math/MathML"')
+            if attr.get("display") == "block":
+                style = "font-size:10.5pt;"
+                if not attr.get("mathsize"):
+                    self.parts.append(' mathsize="10.5pt"')
         if tag in ("mi", "mn"):
             style = f"font-family:'{self.cfg.latin}','Cambria Math',math;"
         if tag == "p" and (self.list_level or self.tables):
-            style = _TEXT + _LINE + "margin:0 0 2pt;"
+            style = self.block
         if tag in ("caption", "figcaption"):
             self.caption_tag = tag
         elif self.caption_tag and tag == "p":
@@ -206,6 +241,7 @@ class _PreviewParser(HTMLParser):
                 continue
             if (self.clipboard and tag == "a" and name == "href"
                     and re.match(r"^(?:https?://|mailto:|#)", value, re.I)):
+                self.preview_changes[len(self.parts)] = ""
                 self.parts.append(' href="%s"' % html.escape(value))
             if name in self.attrs or (name == "class" and (value in ("md2word-equation", "mdw-ref") or re.fullmatch(r"mdw-\d+", value))):
                 self.parts.append(' %s="%s"' % (name, html.escape(value)))
@@ -393,7 +429,7 @@ aside::before {content:""; align-self:center; width:37px; height:46px; margin-bo
 """
 
 
-def _formatted_body(source, clipboard=False, settings=DEFAULT):
+def _parse_body(source, clipboard, settings):
     # DOCX 回读时 Pandoc 会丢掉公式表的 class，先识别再设置普通表格对齐。
     if "<math" in source and "<table" in source:
         source = _NUMBERED_ROW.sub(lambda m: m[0] if "md2word-equation" in m[0].split(">", 1)[0]
@@ -404,12 +440,31 @@ def _formatted_body(source, clipboard=False, settings=DEFAULT):
     parser = _PreviewParser(clipboard, settings)
     parser.feed(source)
     parser.close()
-    return "".join(parser.parts)
+    return parser
+
+
+def _formatted_body(source, clipboard=False, settings=DEFAULT):
+    return "".join(_parse_body(source, clipboard, settings).parts)
+
+
+def _clipboard_document(body):
+    return '<html lang="zh-CN"><head><meta charset="utf-8"></head><body>' + body + '</body></html>'
 
 
 def clipboard_html(source, settings=DEFAULT):
-    return ('<html lang="zh-CN"><head><meta charset="utf-8"></head><body>'
-            + _formatted_body(source, clipboard=True, settings=settings) + '</body></html>')
+    return _clipboard_document(_formatted_body(source, True, settings))
+
+
+def copy_and_preview(source, basic=False, settings=DEFAULT):
+    """只解析一次。剪贴板可保留的链接和远程图片不进入预览页。"""
+    parser = _parse_body(source, True, settings)
+    body = "".join(parser.parts)
+    rich = _clipboard_document(body)
+    if parser.preview_changes:
+        for index, replacement in parser.preview_changes.items():
+            parser.parts[index] = replacement
+        body = "".join(parser.parts)
+    return rich, _preview_document(body, basic, settings)
 
 
 # 仅匹配单行三列的编号公式。DOCX 回读、预览区选取的片段可能缺少
@@ -451,6 +506,12 @@ def word_clipboard_layout(document):
     """在生成 CF_HTML 偏移量之前补全 Word 粘贴时需要的表格和段落属性。"""
     if "<caption" in document or "<figcaption" in document:
         document = _CAPTION_HTML.sub(_word_caption, document)
+    if "<figure" in document:
+        # Word 不识别 figure 的居中规则，把图片放进独立段落，题注留在段落外。
+        document = re.sub(
+            r'<figure\b[^>]*?text-align:\s*(left|right|center);[^>]*>\s*(<img\b[^>]*>)',
+            r'<figure><p align="\1" style="text-align:\1;text-indent:0;margin:0;'
+            r'line-height:normal;page-break-after:avoid;">\2</p>', document, flags=re.I)
     if '<table' not in document:
         return document
     document = _SIMPLE_CELL.sub(
@@ -487,10 +548,15 @@ def word_clipboard_layout(document):
 
 def preview_page(source, basic=False, settings=DEFAULT):
     """返回安全的预览页。无 WebView2 时将 MathML 退化为可读的 TeX。"""
-    if source is None:
+    content = None if source is None else _formatted_body(source, False, settings)
+    return _preview_document(content, basic, settings)
+
+
+def _preview_document(content, basic, settings):
+    if content is None:
         body = "<aside><strong>等待转换</strong><p>在左侧粘贴 Markdown，点击“转换并复制”后查看排版。</p></aside>"
     else:
-        body = "<main>" + _formatted_body(source, settings=settings) + "</main>"
+        body = "<main>" + content + "</main>"
     if basic:
         def math_text(match):
             tex = re.search(r"<annotation\b[^>]*>(.*?)</annotation>", match[0], re.S)
@@ -498,10 +564,9 @@ def preview_page(source, basic=False, settings=DEFAULT):
 
         return re.sub(r"<math\b[^>]*>.*?</math>", math_text, body, flags=re.S)
     style = _CSS
-    if settings != DEFAULT:
-        c = settings
-        style += (f".paper{{padding:{c.top}cm {c.right}cm {c.bottom}cm {c.left+c.gutter}cm}}"
-                  f".pageNo{{right:{c.right}cm}}")
+    c = settings
+    style += (f".paper{{padding:{c.top}cm {c.right}cm {c.bottom}cm {c.left+c.gutter}cm}}"
+              f".pageNo{{right:{c.right}cm}}")
     return ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
             '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; '
             'style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">'

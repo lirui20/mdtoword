@@ -48,7 +48,7 @@ class ExportTests(unittest.TestCase):
             for page in (preview_page(html), clipboard_html(html)):
                 self.assertEqual(page.count("text-indent:2em"), 3)
                 self.assertEqual(page.count("text-align:justify;"), 3)
-                self.assertEqual(page.count("mso-fareast-font-family:黑体"), 6)
+                self.assertEqual(len(re.findall(r"<h[1-6] [^>]*mso-fareast-font-family:黑体",page)), 6)
                 self.assertNotIn("text-indent:2em", page.split("<ul")[1])
             self.assertEqual(clipboard_html(html).count('<p align="justify"'), 3)
 
@@ -94,7 +94,7 @@ class ExportTests(unittest.TestCase):
                 doc = ET.fromstring(z.read("word/document.xml"))
                 styles = z.read("word/styles.xml").decode()
             self.assertIn('w:eastAsia="黑体"', styles)
-            self.assertIn("233D57", styles)
+            self.assertIn("000000", styles)
             self.assertEqual(len(doc.findall(".//{*}oMath")), 4)
             self.assertEqual(len(doc.findall(".//{*}f")), 1)
             self.assertEqual(len(doc.findall(".//{*}numPr")), 2)
@@ -218,6 +218,33 @@ class ClipboardTests(unittest.TestCase):
             self.assertIsNotNone(eq.find("{*}pPr/{*}keepLines"))
             self.assertIsNotNone(eq.find("{*}oMathPara"))
 
+    def test_combined_render_keeps_preview_restrictions(self):
+        from preview import copy_and_preview
+        from thesis import PRESETS
+        raw = ('<p><a href="https://example.org">网址</a><a href="#here">跳转</a>'
+               '<img src="https://example.org/img.png" alt="测试图"><a href="javascript:void(0)">不安全</a>'
+               '<math><semantics><mi>x</mi><annotation>x</annotation></semantics></math></p>')
+        for cfg in PRESETS.values():
+            for basic in (False, True):
+                rich, page = copy_and_preview(raw, basic, cfg)
+                self.assertEqual(rich, clipboard_html(raw, cfg))
+                self.assertEqual(page, preview_page(raw, basic, cfg))
+                self.assertNotIn("example.org", page)
+                self.assertIn("example.org", rich)
+                self.assertNotIn("javascript:", rich + page)
+
+    def test_picture_size_and_word_alignment(self):
+        for size in ('style="width:2cm"', 'style="width:20mm"', 'style="width:56.693pt"'):
+            raw = '<figure><img src="data:image/png;base64,AAAA" '+size+'><figcaption>图1　图题</figcaption></figure>'
+            for output in (preview_page(raw), app._build_cf_html(clipboard_html(raw)).decode()):
+                self.assertIn('<img width="76" style="width:56.693pt;',output)
+            self.assertIn('<figure><p align="center"',output)
+            self.assertIn('</p><p class="md2word-figure-caption"',output)
+        from thesis import HANDBOOK
+        for value in ("999cm","500%","50000px"):
+            output=clipboard_html(f'<img src="data:image/png;base64,AAAA" style="width:{value}">', HANDBOOK)
+            self.assertIn('<img width="605"', output)
+
     def test_plain_table(self):
         self.assertEqual(app._html_to_text("<tr><td>R001</td><td>转速</td></tr>"),
                          "R001\t转速")
@@ -274,6 +301,13 @@ class ClipboardTests(unittest.TestCase):
                 self.assertNotIn("bgcolor", table)
                 self.assertIn("font-weight:bold", table.split("</th>", 1)[0])
                 self.assertEqual(table.count("border:solid"), 2)
+                from thesis import HANDBOOK
+                table = render(source, settings=HANDBOOK).split("<table", 1)[1].split("</table>", 1)[0]
+                self.assertIn("font-weight:normal", table.split("</th>", 1)[0])
+                self.assertEqual(table.count("border:solid"), 0)
+                self.assertIn("border-top:1.5pt", table)
+                self.assertIn("border-bottom:.75pt", table)
+                self.assertIn("border-bottom:1.5pt", table)
 
     def test_list_input(self):
         normalize = app._normalize_ai_markdown
@@ -308,7 +342,7 @@ class ClipboardTests(unittest.TestCase):
                 return int(re.search(name + br":(\d+)", data)[1])
             body = data[offset(b"StartFragment"):offset(b"EndFragment")].decode()
             self.assertIn("减速器", body)
-            self.assertIn("#233d57", body)
+            self.assertIn("font-size:14pt;font-weight:bold;margin:12pt", body)
             self.assertEqual(body.count("<li "), 4)
             self.assertNotIn("<hr", proc.stdout)
             self.assertNotIn("<hr", body)

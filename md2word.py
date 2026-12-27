@@ -74,14 +74,14 @@ from markdown_editor import MarkdownEditor
 from thesis import DEFAULT, Options, EquationPlan, prepare
 from workspace_tools import WorkspaceTools
 
-from preview import clipboard_html, preview_page, word_clipboard_layout
+from preview import clipboard_html, copy_and_preview, preview_page, word_clipboard_layout
 from offline_webview import prepare as prepare_webview
 from word_layout import apply_layout
 
 # --------------------------------------------------------------------------- #
 # 常量
 # --------------------------------------------------------------------------- #
-APP_TITLE = "Markdown → Word 批量转换器  v1.1.4"
+APP_TITLE = "Markdown → Word 批量转换器  v1.1.7"
 MD_EXTS = (".md", ".markdown", ".mdown", ".mkd", ".mkdn", ".mdwn", ".mdtxt", ".mdtext")
 
 
@@ -1142,6 +1142,7 @@ class PreviewCard(Card):
 
         self.view = None
         self._large_page = None
+        self._pagination_script = None
         self._view_loaded = False
         self._pending_page = None
         self.pdf = None
@@ -1220,8 +1221,9 @@ class PreviewCard(Card):
             page, self._pending_page = self._pending_page, None
             self._load_page(page)
             return
-        script = Path(resource_path("pagination.js")).read_text(encoding="utf-8-sig")
-        self.view.RunScriptAsync(script)
+        if self._pagination_script is None:
+            self._pagination_script = Path(resource_path("pagination.js")).read_text(encoding="utf-8-sig")
+        self.view.RunScriptAsync(self._pagination_script)
 
     def _go(self, delta):
         if not self.basic:
@@ -1250,7 +1252,7 @@ class PreviewCard(Card):
             snippet = msg.get("html")
             if kind == "copy" and snippet:
                 rich = '<html><head><meta charset="utf-8"></head><body>' + snippet + '</body></html>'
-                wx.CallAfter(self.on_copy, rich, _html_to_text(rich))
+                wx.CallAfter(self.on_copy, rich, None)
             elif msg.get("text"):
                 wx.CallAfter(self.on_copy, None, msg["text"])
 
@@ -1329,7 +1331,8 @@ class PreviewCard(Card):
             self._load_page(page)
 
     def _load_page(self, page):
-        if len(page.encode("utf-8")) < 1_900_000:
+        # 每个 Unicode 字符最多占 4 个 UTF-8 字节，小文档不必重复编码。
+        if len(page) < 475_000 or (len(page) < 1_900_000 and len(page.encode("utf-8")) < 1_900_000):
             self.view.SetPage(page, "")
         else:
             # WebView2 的 NavigateToString 有长度上限。
@@ -1356,6 +1359,7 @@ class MainFrame(WorkspaceTools, wx.Frame):
         self.pandoc = find_pandoc()
         # entries: [{"path": abspath, "rel": 相对子目录(用于保留结构，可为 "")}]
         self.entries = []
+        self._entry_paths = set()
         self.busy = False
         self.last_outputs = []   # 本次成功生成的 .docx 路径
         self._dst_by_src = {}    # 源文件 -> 输出文件
@@ -1370,6 +1374,7 @@ class MainFrame(WorkspaceTools, wx.Frame):
         self.Bind(wx.EVT_TIMER, self._word_tick, self._word_timer)
         self.init_tools()
         self._copy_serial = 0
+        self._selection_lock = threading.Lock()
         self._export_dir = ""
 
         self._apply_icon()
@@ -1797,8 +1802,9 @@ class MainFrame(WorkspaceTools, wx.Frame):
             pass
     def _add_entry(self, path, rel=""):
         path = os.path.abspath(path)
-        if any(e["path"] == path for e in self.entries):
+        if path in self._entry_paths:
             return False
+        self._entry_paths.add(path)
         self.entries.append({"path": path, "rel": rel})
         self.list.AppendItem([os.path.basename(path), os.path.dirname(path), "待转换"])
         return True
@@ -1858,7 +1864,7 @@ class MainFrame(WorkspaceTools, wx.Frame):
             else:
                 for fn in os.listdir(folder):
                     full = os.path.join(folder, fn)
-                    if os.path.isfile(full) and self._is_md(fn):
+                    if self._is_md(fn) and os.path.isfile(full):
                         if self._add_entry(full, ""):
                             added += 1
             self.log("从文件夹添加 %d 个文件。" % added)
@@ -1871,7 +1877,7 @@ class MainFrame(WorkspaceTools, wx.Frame):
         self.btn_retry.Disable()
         self._failed_jobs = []
         self.list.DeleteItem(idx)
-        del self.entries[idx]
+        self._entry_paths.discard(self.entries.pop(idx)["path"])
 
     def on_clear(self, _evt):
         self.btn_retry.Disable()
@@ -1882,6 +1888,7 @@ class MainFrame(WorkspaceTools, wx.Frame):
             self.preview.reset()
         self.list.DeleteAllItems()
         self.entries.clear()
+        self._entry_paths.clear()
         self.last_outputs = []
         self._dst_by_src = {}
         self.btn_copy.Enable(False)
@@ -1967,6 +1974,7 @@ class MainFrame(WorkspaceTools, wx.Frame):
         return embed_images(_normalize_equation_tables_html(proc.stdout), src, folder or cfg.resource)
 
     def _start_rich_copy(self, sources, cleanup_dir=None, button=None):
+        self._copy_serial += 1
         self._cancel_word_task()
         try:
             opts = self._common_pandoc_opts(from_input=button is self.btn_md_convert)
@@ -1993,27 +2001,28 @@ class MainFrame(WorkspaceTools, wx.Frame):
             for src in sources:
                 docs.append(self._run_pandoc_html(src, opts))
             merged = _merge_html_docs(docs)
-            rich = clipboard_html(merged, opts.layout)
+            try:
+                rich, page = copy_and_preview(merged, basic, opts.layout)
+            except Exception as ex:
+                rich = clipboard_html(merged, opts.layout)
+                self.log("预览失败：%s" % ex, T.ERR)
+                page = None
             plain = _html_to_text(rich)
+            data = _build_cf_html(rich)
         except Exception as ex:
             wx.CallAfter(self._copy_done, None, str(ex))
             return
         finally:
             if cleanup_dir:
                 shutil.rmtree(cleanup_dir, ignore_errors=True)
-        try:
-            page = preview_page(merged, basic, opts.layout)
-        except Exception as ex:
-            self.log("预览失败：%s" % ex, T.ERR)
-            page = None
-        wx.CallAfter(self._copy_done, (rich, plain, page, batch_text), None)
+        wx.CallAfter(self._copy_done, (data, plain, page, batch_text), None)
 
     def _copy_done(self, payload, err, retry=0):
         if not self:
             return
         if payload:
-            html_doc, plain, page, batch_text = payload
-            copied = self._set_clipboard_rich(html_doc, plain)
+            data, plain, page, batch_text = payload
+            copied = self._set_clipboard_rich(data, plain)
             if not copied and retry < 4:
                 # 剪贴板管理器或 Office 可能正在读写，避免阻塞主线程。
                 wx.CallLater(60 * (retry + 1), self._copy_done, payload, err, retry + 1)
@@ -2038,7 +2047,7 @@ class MainFrame(WorkspaceTools, wx.Frame):
         self.preview.files.Hide()
         self.preview.Layout()
         self._update_export_button()
-        status = "已复制 · Word 中选「粘贴 ▾ → 保留源格式」" if copied else "已转换，复制失败"
+        status = "已复制 · Word 保留源格式（依次按 Alt、H、V、K）" if copied else "已转换，复制失败"
         if converted_input is not None and converted_input != self.txt_md.GetValue():
             status = "输入已修改，请重新转换"
         self.preview.display(page or "", status if page else "预览失败，请查看转换日志")
@@ -2057,22 +2066,36 @@ class MainFrame(WorkspaceTools, wx.Frame):
         self._copy_serial += 1
         serial, generation = self._copy_serial, self.preview.generation
 
-        def write(attempt=0):
+        def write(data, text, attempt=0):
             if not self or serial != self._copy_serial or generation != self.preview.generation:
                 return
-            if self._set_clipboard_rich(rich, plain):
+            if self._set_clipboard_rich(data, text):
                 self.preview.status.SetLabel("已复制到剪贴板")
                 self.notice.notify("已复制到剪贴板")
             elif attempt < 4:
-                wx.CallLater(60 * (attempt + 1), write, attempt + 1)
+                wx.CallLater(60 * (attempt + 1), write, data, text, attempt + 1)
             else:
                 self.preview.status.SetLabel("剪贴板正忙，请重新复制")
                 self.notice.notify("剪贴板正忙，请重新复制", ok=False)
-        write()
 
-    def _set_clipboard_rich(self, html_doc, plain):
-        """把 HTML(含 MathML) + 纯文本兜底写入剪贴板。"""
-        data = _build_cf_html(html_doc) if html_doc else None
+        def prepare_selection():
+            # 连续复制大选区时，取消排队的过期请求，避免同时编码多份长文。
+            with self._selection_lock:
+                if serial != self._copy_serial:
+                    return
+                data = _build_cf_html(rich)
+                text = plain if plain is not None else _html_to_text(rich)
+            wx.CallAfter(write, data, text)
+
+        if not rich:
+            write(None, plain)
+        elif len(rich) < 32768:
+            write(_build_cf_html(rich), plain if plain is not None else _html_to_text(rich))
+        else:
+            threading.Thread(target=prepare_selection, daemon=True).start()
+
+    def _set_clipboard_rich(self, data, plain):
+        """主线程只提交已编码的 CF_HTML 和纯文本。"""
         if not wx.TheClipboard.Open():
             return False
         try:
@@ -2692,12 +2715,12 @@ def _self_test_pandoc():
             if os.path.getsize(dst) < 1000:
                 return 5
             # 使用打包的 Lua 过滤器验证独立编号、连续序号与交叉引用。
-            from thesis import BASE
-            opts = Options(BASE)
+            from thesis import HANDBOOK
+            opts = Options(HANDBOOK)
             opts.extend(cmd[2:])
             opts.equations = EquationPlan()
             sample = "# 第2章\n\n" + r"$$a\label{eq:a}$$" + "\n\n$$b$$\n\n" + r"\eqref{eq:a}"
-            prepare(sample, BASE, equations=opts.equations)
+            prepare(sample, HANDBOOK, equations=opts.equations)
             opts.equations.renumber("2.2", "2.5")
             _export_docx(dst, markdown=sample, pandoc=pandoc, opts=opts)
             with zipfile.ZipFile(dst) as z:

@@ -16,7 +16,8 @@ import thesis
 from conversion_io import assign_destinations, convert_job, embed_images, merged_source, safe_extra
 from word_layout import W, M
 
-GRAD = list(thesis.PRESETS.values())[2]
+GRAD = dataclasses.replace(thesis.HANDBOOK, separator=thesis.SEPARATORS[1], line=20)
+MANUAL = thesis.DEFAULT
 SAMPLE = r"""# 第2章 传动系统
 
 轴的转矩见式 \eqref{eq:torque}。见\ref{fig:axis}、\ref{tbl:speed}。
@@ -99,12 +100,34 @@ class EditingTests(unittest.TestCase):
             thesis.config_path().write_bytes(b'{"size":100}')
             self.assertEqual(thesis.DEFAULT, thesis.load_layout())
 
+    def test_two_presets_keep_custom_settings(self):
+        self.assertEqual(list(thesis.PRESETS), ["默认文档", thesis.DESIGN_2019])
+        with tempfile.TemporaryDirectory() as tmp, patch.object(thesis, "config_path", return_value=Path(tmp)/"layout.json"):
+            self.assertEqual(thesis.load_layout(), thesis.DEFAULT)
+            plain = dataclasses.replace(thesis.DEFAULT, line=24, resource=tmp)
+            paper = dataclasses.replace(thesis.HANDBOOK, h1=18, resource=tmp)
+            for layout in (paper, plain):
+                thesis.config_path().write_text(layout.serial(), encoding="utf8")
+                self.assertEqual(thesis.load_layout(), layout)
+            thesis.save_layout(paper)
+            self.assertEqual(thesis.load_layout(), paper)
+            self.assertEqual(thesis.load_layout(plain.preset), plain)
+            thesis.save_layout(plain)
+            self.assertEqual(thesis.load_layout(), plain)
+            self.assertEqual(thesis.load_layout(paper.preset), paper)
+            thesis.save_layout(thesis.DEFAULT, {paper.preset: thesis.HANDBOOK})
+            self.assertEqual(thesis.load_layout(paper.preset), thesis.HANDBOOK)
+            for name in ("通用学位论文 · 三线表", "旧预设"):
+                old = dataclasses.replace(plain, preset=name)
+                thesis.config_path().write_text(old.serial(), encoding="utf8")
+                self.assertEqual(thesis.load_layout(), dataclasses.replace(thesis.DEFAULT, resource=tmp))
+
     def test_numbering(self):
         text = "# 第2章 计算\n\n" + r"$$x$$" + "\n\n" + r"$$a\tag{2-1}$$" + "\n\n# 第3章\n\n" + r"\[b\]"
         result, errors = thesis.prepare(text, GRAD)
         self.assertEqual(["2-1","2-2","3-1"], numbers(result))
         self.assertNotIn(r"\tag", result)
-        self.assertIn(r"$$a\tag{2-1}$$", thesis.prepare(text, thesis.DEFAULT)[0])
+        self.assertIn(r"$$a\tag{2-1}$$", thesis.prepare(text, MANUAL)[0])
         self.assertFalse(errors)
         code = "~"*3 + "python\n\n" + text + "\n~~~"
         self.assertEqual((code, []), thesis.prepare(code, GRAD))
@@ -117,7 +140,7 @@ class EditingTests(unittest.TestCase):
             self.assertIn(word, str(problems))
         result, errors = thesis.prepare(SAMPLE, GRAD)
         self.assertFalse(errors)
-        self.assertIn("见式 (2-1)。见图2-1、表2-1。", result)
+        self.assertIn("见式 (2-1)。见图2.1、表2.1。", result)
         self.assertEqual(["2-1","2-2","3-1"], numbers(result))
 
     def test_equation_modes(self):
@@ -133,25 +156,25 @@ $$a\label{eq:a}$$
 c
 ~~~
 """
-        self.assertEqual([], numbers(thesis.prepare("$$x$$", thesis.DEFAULT)[0]))
+        self.assertEqual([], numbers(thesis.prepare("$$x$$", MANUAL)[0]))
         for settings, expected in (
             ({}, ["3.1", "3.2", "4.1"]),
             (dict(numbering="全文连续"), ["1", "2", "3"]),
             (dict(chapter_mode="自定义章节号", chapter=7, start=2), ["7.2", "7.3", "7.4"]),
             (dict(separator=thesis.SEPARATORS[1]), ["3-1", "3-2", "4-1"]),
         ):
-            layout = dataclasses.replace(thesis.BASE, **settings)
+            layout = dataclasses.replace(thesis.HANDBOOK, **settings)
             out, errors = thesis.prepare(text, layout)
             self.assertFalse(errors)
             self.assertEqual(expected, numbers(out))
             self.assertNotIn(r"\tag", out)
             self.assertIn(f"见式 ({expected[0]})", out)
-            self.assertIn("见图2-1、表2-1", thesis.prepare(SAMPLE, layout)[0])
+            self.assertIn("见图2.1、表2.1", thesis.prepare(SAMPLE, layout)[0])
 
     def test_renumber_chapter(self):
         plan = thesis.EquationPlan(linked=True)
         def render(text=DOPPLER):
-            doc, errors = thesis.prepare(text, thesis.BASE, equations=plan)
+            doc, errors = thesis.prepare(text, thesis.HANDBOOK, equations=plan)
             self.assertFalse(errors)
             self.assertNotIn(r"\tag", doc)
             return numbers(doc)
@@ -172,7 +195,7 @@ c
                          ["2.7", "2.8", "2.9", "3.1", "7.1"])
 
     def test_renumber_document(self):
-        for layout, prefix in ((dataclasses.replace(thesis.BASE, numbering="全文连续"), ""),
+        for layout, prefix in ((dataclasses.replace(thesis.DEFAULT, numbering="全文连续"), ""),
                                (dataclasses.replace(GRAD, chapter_mode="自定义章节号", chapter=5), "5-")):
             plan = thesis.EquationPlan()
             thesis.prepare(DOPPLER, layout, equations=plan)
@@ -225,7 +248,8 @@ class ConversionTests(unittest.TestCase):
                "<figure><figcaption>图片题注</figcaption></figure>")
         named = dict(zip(thesis.FONT_FIELDS, ("小三", "二号", "小二", "三号", "五号", "小五")))
         custom = dataclasses.replace(thesis.DEFAULT, **{k:thesis.FONT_SIZES[v] for k,v in named.items()})
-        for layout, sizes in ((thesis.DEFAULT, (12,18,16,14,12,10.5)), (custom, (15,22,18,16,10.5,9))):
+        for layout, sizes in ((thesis.DEFAULT, (12,18,16,14,12,10.5)),
+                              (thesis.HANDBOOK, (12,15,14,12,10.5,10.5)), (custom, (15,22,18,16,10.5,9))):
             self.opts.layout = layout
             self.export(source)
             with ZipFile(self.dst) as z:
@@ -280,6 +304,14 @@ class ConversionTests(unittest.TestCase):
         with ZipFile(self.dst) as z:
             body = ET.fromstring(z.read("word/document.xml")).find(W+"body")
         self.assertEqual(body[1].tag, W+"tbl")
+        table = body[1]
+        edges = table.find(W+"tblPr/"+W+"tblBorders")
+        for edge in ("top", "bottom"):
+            self.assertEqual(edges.find(W+edge).get(W+"sz"), "12")
+        header, data = table.findall(W+"tr")
+        for border in header.iter(W+"tcBorders"):
+            self.assertEqual([e.tag for e in border], [W+"bottom"])
+        self.assertFalse(list(data.iter(W+"tcBorders")))
         for kind, tag, title in (("table","caption",expected), ("figure","figcaption","图1　示意图")):
             p = re.search(fr'<p class="md2word-{kind}-caption" align="center"[^>]*>.*?</p>', rich)[0]
             self.assertIn(title, p)
@@ -296,6 +328,41 @@ class ConversionTests(unittest.TestCase):
                 self.assertEqual(next(run.iter(W+"b")).get(W+"val"), "1")
                 fonts = next(run.iter(W+"rFonts"))
                 self.assertEqual((fonts.get(W+"eastAsia"), fonts.get(W+"ascii")), ("宋体","Times New Roman"))
+
+    def test_table_caption_with_inline_math(self):
+        from preview import copy_and_preview
+        title = r"### 表 2 不同检测算法在多工况下的性能对比（$P_{\mathrm{fa}} = 10^{-5},\; N_{\mathrm{ref}} = 24$）"
+        table = "| 检测算法 | 均匀背景检测概率 $P_d$ |\n|---|---|\n| CA-CFAR | $95.9\\%$ |"
+        source = "各检测算法的综合性能对比见表 2。\n\n" + title + "\n\n" + table
+        for prose in (title + "。", r"表 2 给出了 $x\;y$", "表 2 参数；如下"):
+            self.assertFalse(thesis.caption_groups(prose + "\n\n" + table))
+        for label in (title, r"表 2 对比（\(a\!b\;c\)）", r"**表 2 $a\!b$**"):
+            self.assertEqual(len(thesis.caption_groups(label + "\n\n" + table)), 1)
+        spans = linked_edit.blocks(source)
+        self.assertEqual(source[slice(*spans[-1])], title + "\n\n" + table)
+        md = self.root / "表题.md"
+        for cfg in thesis.PRESETS.values():
+            self.opts.layout = cfg
+            for text in (source, linked_edit.wrapped(source, spans)):
+                md.write_text(text, encoding="utf8")
+                raw = app._run_markdown_conversion([self.pandoc, str(md), "-t", "html", "--mathml",
+                    "--wrap=none", *self.opts], settings=cfg).stdout
+                self.assertIn("<caption>", raw)
+                self.assertNotIn("<h3", raw)
+                rich, page = copy_and_preview(raw, False, cfg)
+                for markup, tag in ((page, "caption"), (app._build_cf_html(rich).decode(), "p")):
+                    pattern = r"<caption\b.*?</caption>" if tag == "caption" else r'<p class="md2word-table-caption".*?</p>'
+                    cap = re.search(pattern, markup, re.S)[0]
+                    for part in ("不同检测算法", "text-align:center", "font-size:10.5pt;", "<math", r"\;"):
+                        self.assertIn(part, cap)
+            self.export(source)
+            with ZipFile(self.dst) as z:
+                body = ET.fromstring(z.read("word/document.xml")).find(W+"body")
+            caption = next(p for p in body.findall(W+"p") if "不同检测算法" in "".join(p.itertext()))
+            self.assertEqual(caption.find(W+"pPr/"+W+"pStyle").get(W+"val"), "TableCaption")
+            self.assertEqual(caption.find(W+"pPr/"+W+"jc").get(W+"val"), "center")
+            self.assertEqual(len(list(caption.iter(M+"oMath"))), 1)
+            self.assertIsNotNone(caption.find(W+"pPr/"+W+"keepNext"))
 
     def test_mixed_titles_in_every_preset(self):
         from preview import preview_page
@@ -396,7 +463,7 @@ class ConversionTests(unittest.TestCase):
         self.assertTrue(list(body.iter(W+"pageBreakBefore")))
 
     def test_radar_table_and_equation(self):
-        self.opts.layout = list(thesis.PRESETS.values())[1]
+        self.opts.layout = thesis.HANDBOOK
         self.export(RADAR.replace("。", r"，见式 \eqref{eq:rad}。").replace("}$$", r"}\label{eq:rad}$$"))
         with ZipFile(self.dst) as z:
             root = ET.fromstring(z.read("word/document.xml"))
@@ -450,7 +517,7 @@ class ConversionTests(unittest.TestCase):
         self.assertIn('td align="center"', app.clipboard_html(raw))
 
     def test_number_metadata(self):
-        self.opts.layout = thesis.BASE
+        self.opts.layout = thesis.HANDBOOK
         self.opts.equations = thesis.EquationPlan({"2.": ("6.", 4)})
         self.export(DOPPLER + "\n\n~~~math\nv=1\n~~~\n\n" + r"\[x=y\]")
         with ZipFile(self.dst) as z:
@@ -496,7 +563,7 @@ class ConversionTests(unittest.TestCase):
         self.assertIn("w:pageBreakBefore", xml)
         self.assertIn('w:insideV w:val="nil"', xml)
         self.assertIn('w:bottom w:val="single" w:sz="6"', xml)
-        self.assertLess(xml.index("表2-1</w:t></w:r><w:bookmarkEnd"), xml.index("1450"))
+        self.assertLess(xml.index("表2.1</w:t></w:r><w:bookmarkEnd"), xml.index("1450"))
         proc = app._run_markdown_conversion([self.pandoc, self.dst, "-f","docx","-t","html","--mathml"])
         self.assertEqual(proc.returncode, 0)
         self.assertIn("data:image/png", app.preview_page(embed_images(proc.stdout, self.dst)))

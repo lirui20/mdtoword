@@ -99,20 +99,12 @@ class Layout:
         return self.h1, self.h2, self.h3, 12, 11, 10
 
     @property
-    def thesis(self):
-        return self.preset != "默认文档"
-
-    @property
     def handbook(self):
         return self.preset == DESIGN_2019
 
     @property
     def gap(self):
-        if self.handbook:
-            return ((self.line / 2, self.line / 2),) * 3
-        if "研究生" in self.preset:
-            return ((30, 36), (18, 24), (12, 15))
-        return ((12, 6),) * 3
+        return ((self.line / 2, self.line / 2),) * 3 if self.handbook else ((12, 6),) * 3
 
     def equation_prefix(self, chapter):
         if self.numbering != NUMBERS[2]:
@@ -140,19 +132,12 @@ class Layout:
 
 
 DEFAULT = Layout()
-BASE = replace(DEFAULT, h1=16, h2=14, h3=12, after=0, fixed=True,
-               top=2.5, bottom=2.5, left=3, right=3, cell=10.5, line=20,
-               chapter_break=True, figures=True, caption_chapters=True, numbering=NUMBERS[2])
-PRESETS = {p.preset: p for p in (
-    DEFAULT, replace(BASE, preset="通用学位论文 · 三线表", table=TABLES[1]),
-    replace(BASE, preset="南昌航空大学 · 研究生 2025（正文参考）", table=TABLES[1], separator=SEPARATORS[1]),
-    replace(BASE, preset="南昌航空大学 · 继续教育本科 2023（正文参考）",
-            line=22, left=2.5, right=2.5, gutter=1, caption_chapters=False, numbering=NUMBERS[1]),
-    replace(BASE, preset=DESIGN_2019, heading="宋体", h1=15, h2=14, h3=12,
-            line=22, left=2.5, right=2.5, table=TABLES[1], header_style=TEXT_STYLES[0]),
-)}
-SOURCES = ("", "", "https://yjs.nchu.edu.cn/xzzq1/xszq/content_181758",
-           "https://jxjy.nchu.edu.cn/xljydt/content_150469", "")
+HANDBOOK = replace(DEFAULT, preset=DESIGN_2019, heading="宋体", h1=FONT_SIZES["小三"],
+                   h2=FONT_SIZES["四号"], h3=FONT_SIZES["小四"], line=22, fixed=True,
+                   after=0, top=2.5, bottom=2.5, left=2.5, right=2.5, chapter_break=True,
+                   table=TABLES[1], cell=FONT_SIZES["五号"], header_style=TEXT_STYLES[0],
+                   figures=True, caption_chapters=True, numbering=NUMBERS[2])
+PRESETS = {p.preset: p for p in (DEFAULT, HANDBOOK)}
 OPTIONS = dict(font=FONTS, heading=FONTS, latin=LATIN, body_align=tuple(BODY_ALIGN),
                cell_font=(INHERIT, *FONTS), cell_latin=(INHERIT, *LATIN),
                header_align=CELL_ALIGN, cell_align=CELL_ALIGN, cell_vertical=VERTICAL,
@@ -170,36 +155,56 @@ def config_path():
     return Path(os.getenv("LOCALAPPDATA") or Path.home()) / "md2word" / "layout.json"
 
 
-def load_layout():
+def load_layout(preset=None):
+    """不指定名称时读取上次应用的预设，兼容旧版单份设置。"""
+    fallback = PRESETS.get(preset, DEFAULT)
     try:
         saved = json.loads(config_path().read_text(encoding="utf8"))
-        if isinstance(saved, dict):
-            saved.setdefault("caption_chapters", saved.get("numbering") == NUMBERS[2])
-        if isinstance(saved, dict) and saved.get("numbering") == NUMBERS[2]:
-            saved.setdefault("separator", SEPARATORS[1])  # 已按章排版的文档沿用旧版分隔符
-        value = Layout(**saved)
-        if value.preset not in PRESETS or not isinstance(value.resource, str):
-            return DEFAULT
+        if not isinstance(saved, dict):
+            return fallback
+        profiles = saved.pop("profiles", {})
+        resource = saved.get("resource", "")
+        if not isinstance(resource, str):
+            return fallback
+        active = saved.get("preset")
+        if preset is None:
+            preset = active if active in PRESETS else DEFAULT.preset
+        fallback = replace(PRESETS.get(preset, DEFAULT), resource=resource)
+        if active != preset:
+            saved = profiles.get(preset) if isinstance(profiles, dict) else None
+            if not isinstance(saved, dict) or saved.get("preset") != preset:
+                return fallback
+        saved["resource"] = resource
+        value = replace(fallback, **saved)
         for name, options in OPTIONS.items():
             if getattr(value, name) not in options:
-                return DEFAULT
+                return fallback
         for name, (lo, hi, step) in LIMITS.items():
             item = getattr(value, name)
             if type(item) not in (float, int) or (step == 1 and type(item) is not int) or not lo <= item <= hi:
-                return DEFAULT
+                return fallback
         for name, default in asdict(DEFAULT).items():
             if isinstance(default, bool) and type(getattr(value, name)) is not bool:
-                return DEFAULT
+                return fallback
         return value
     except (OSError, ValueError, TypeError):
-        return DEFAULT
+        return fallback
 
 
-def save_layout(layout):
+def save_layout(layout, drafts=None):
+    # 保留当前布局的顶层字段，另存其他预设的自定义值。图片目录由两套预设共用。
+    data = asdict(layout)
+    profiles = {}
+    for name in PRESETS:
+        if name != layout.preset:
+            other = (drafts or {}).get(name) or load_layout(name)
+            profiles[name] = asdict(other)
+            profiles[name].pop("resource")
+    data["profiles"] = profiles
     dst = config_path()
     dst.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=dst.parent, delete=False) as f:
-        f.write(layout.serial().encode("utf8"))
+        f.write(json.dumps(data, ensure_ascii=False).encode("utf8"))
     os.replace(f.name, dst)
 
 
@@ -211,6 +216,7 @@ class Options(list):
 
 
 # 切分且保护围栏代码、行内代码和转义定界符。
+_INLINE_MATH = re.compile(r"(?<!\\)\$[^$\n]+(?<!\\)\$|\\\(.*?\\\)", re.S)
 TOKEN = re.compile(
     r"(?P<code>^ {0,3}(?P<fence>\x60{3,}|~{3,})[^\n]*\n.*?^(?P=fence)[ \t]*$|"
     r"\x60+[^\n\x60]+\x60+|^ {4}[^\n]+$)"
@@ -220,7 +226,7 @@ TOKEN = re.compile(
     r"|(?P<fig>^ {0,3}!\[(?P<alt>[^\n\]]*)\]\([^\n]+\)(?:\{[^\n]*\})?[ \t]*$)"
     r"|(?P<tbl>^ {0,3}(?::|Table:)[ \t]+[^\n]+$)"
     r"|(?P<ref>\\(?:eq)?ref\{[^{}\n]+\})"
-    r"|(?P<inline>(?<!\\)\$[^$\n]+(?<!\\)\$|\\\(.*?\\\))"
+    rf"|(?P<inline>{_INLINE_MATH.pattern})"
     r"|(?P<single>(?<!\\)\$(?!\d))", re.M | re.S)
 MATH_FENCE = re.compile(r"^ *(?:\x60{3,}|~{3,})math\s*\n")
 TAG = re.compile(r"\\tag\s*\{([^{}]*)\}")
@@ -246,7 +252,8 @@ def _manual_caption(line, label):
     match = CAPTION_NUMBER.match(title)
     if not match or match[1] != label:
         return None
-    tail = title[match.end():]
+    # 只在公式外判断句末标点。LaTeX 的 \;、\! 等间距命令应原样传给 Pandoc。
+    tail = _INLINE_MATH.sub("□", title[match.end():])
     # “表 1 给出了……”等正文引用不能变成题名。
     if (not tail.strip() or re.search(r"[。！？!?；;]", tail)
             or re.match(r"^\s*(?:所示|列出|给出|展示|显示|说明了|可见|中的|为本|是本|中[的可]|和表|与表)", tail)):
@@ -254,7 +261,7 @@ def _manual_caption(line, label):
     return title
 
 
-def caption_groups(text):
+def caption_groups(text, protected=None):
     """返回题注与相邻图表的原文范围和供 Pandoc 解析的副本，供双向编辑共用。"""
     if not (("表" in text and "|" in text) or ("图" in text and "![" in text)
             or (": " in text and "|" in text)):
@@ -263,8 +270,9 @@ def caption_groups(text):
     starts = [0]
     for line in lines:
         starts.append(starts[-1] + len(line) + 1)
-    protected = iter((m.start(), m.end()) for m in TOKEN.finditer(text)
-                     if m["code"] or m["eq"])
+    if protected is None:
+        protected = ((m.start(), m.end()) for m in TOKEN.finditer(text) if m["code"] or m["eq"])
+    protected = iter(protected)
     span = next(protected, None)
     groups = []
     def begins_table(i):
