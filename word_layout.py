@@ -3,10 +3,13 @@ import re
 import unicodedata
 import xml.etree.ElementTree as ET
 
-from preview import HEADING_SIZES
+from thesis import DEFAULT, TABLES, ALIGN, bookmark
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+# Pandoc 的 DOCX 读取器按标准前缀定位图片，保留绘图命名空间。
+for prefix, namespace in (("wp", "wordprocessingDrawing"), ("a", "main"), ("pic", "picture")):
+    ET.register_namespace(prefix, "http://schemas.openxmlformats.org/drawingml/2006/" + namespace)
 ET.register_namespace("w", W[1:-1])
 ET.register_namespace("m", M[1:-1])
 ET.register_namespace("r", "http://schemas.openxmlformats.org/officeDocument/2006/relationships")
@@ -37,7 +40,7 @@ def _props(node, tag):
     return props
 
 
-def _styles(raw):
+def _styles(raw, cfg):
     root = ET.fromstring(raw)
     styles = {s.get(W + "styleId"): s for s in root.findall(W + "style")}
 
@@ -50,12 +53,19 @@ def _styles(raw):
         child(run, "color", val=color)
         child(run, "sz", val=int(size * 2))
 
-    font(styles["Normal"], "Times New Roman", "宋体", 12, "202B38")
-    for name, after in (("BodyText", 160), ("Compact", 40)):
-        child(child(styles[name], "pPr"), "spacing", before=0, after=after,
-              line=420, lineRule="atLeast")
+    colour = "000000" if cfg.thesis else "202B38"
+    font(styles["Normal"], cfg.latin, cfg.font, cfg.size, colour)
+    line = int(cfg.line * 20)
+    rule = "exact" if cfg.fixed else "atLeast"
+    for name, after in (("BodyText", cfg.after * 20), ("FirstParagraph", cfg.after * 20), ("Compact", 40)):
+        if name in styles:
+            child(child(styles[name], "pPr"), "spacing", before=0, after=int(after),
+                  line=line, lineRule=rule)
+    for name in ("ImageCaption", "TableCaption", "Caption"):
+        if name in styles:
+            font(styles[name], cfg.latin, cfg.font, cfg.caption, colour, cfg.bold)
     # 标题字体对中英文都生效。文档标题、目录和更深层级沿用原有字号与颜色。
-    heading_sizes = {f"Heading{i}": size for i, size in enumerate(HEADING_SIZES, 1)}
+    heading_sizes = {f"Heading{i}": size for i, size in enumerate(cfg.sizes, 1)}
     for name, style in styles.items():
         if name not in ("Title", "Subtitle", "TOCHeading", "AbstractTitle") and not re.fullmatch(
                 r"Heading[1-9]", name or ""):
@@ -63,9 +73,11 @@ def _styles(raw):
         props = child(style, "pPr")
         if name in heading_sizes:
             size = heading_sizes[name]
-            child(props, "spacing", before=240, after=120,
-                  line=round(size * 1.5) * 20, lineRule="atLeast")
-            font(style, "SimHei", "黑体", size, "233D57", bold=True)
+            level = int(name[7:])
+            before, after = cfg.gap[level - 1] if level <= 3 else (12, 6)
+            child(props, "spacing", before=before*20, after=after*20,
+                  line=line if cfg.fixed else round(size * 1.5) * 20, lineRule=rule)
+            font(style, cfg.heading, cfg.heading, size, "000000" if cfg.thesis else "233D57", bold=True)
         else:
             run = child(style, "rPr")
             fonts = child(run, "rFonts")
@@ -80,7 +92,8 @@ def _styles(raw):
     header = styles["Table"].find(W + "tblStylePr[@" + W + "type='firstRow']")
     if header is not None:
         header[:] = []
-        child(child(header, "rPr"), "b")
+        if cfg.cell_format(True).bold:
+            child(child(header, "rPr"), "b")
     return _xml(root)
 
 
@@ -116,7 +129,29 @@ def _widths(grid, rows, total, equation):
     return sizes
 
 
-def _table(tbl, total, default):
+def _cell_paragraph(p, pr, fmt, size, header):
+    # Pandoc 会把 Markdown 的列对齐写成直接段落格式，需显式覆盖。
+    if pr.find(W+"numPr") is None:
+        child(pr, "ind", left=0, right=0, firstLine=0, firstLineChars=0)
+    align = pr.find(W+"jc")
+    if fmt.align or align is None:
+        child(pr, "jc", val=fmt.align or ("center" if header else "left"))
+    for run in p.iter(W+"r"):
+        if run.find(W+"t") is None:
+            continue
+        props = _props(run, "rPr")
+        fonts = child(props, "rFonts", ascii=fmt.latin, hAnsi=fmt.latin, eastAsia=fmt.font)
+        for attr in ("asciiTheme", "hAnsiTheme", "eastAsiaTheme"):
+            fonts.attrib.pop(W+attr, None)
+        # 保留单独标出的 **加粗** 和 *斜体*。
+        if fmt.bold:
+            child(props, "b", val=1)
+        if fmt.italic:
+            child(props, "i", val=1)
+        child(props, "sz", val=round(size*2))
+
+
+def _table(tbl, total, default, cfg):
     rows = tbl.findall(W + "tr")
     equation = _numbered(rows)
     if not default and not equation:
@@ -134,7 +169,12 @@ def _table(tbl, total, default):
     if not equation:
         borders = child(props, "tblBorders")
         for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
-            child(borders, edge, val="single", sz=6, color="B8C3CF")
+            if cfg.table == TABLES[0]:
+                child(borders, edge, val="single", sz=6, color="B8C3CF")
+            elif cfg.table == TABLES[1] and edge in ("top", "bottom"):
+                child(borders, edge, val="single", sz=12, color="000000")
+            else:
+                child(borders, edge, val="nil")
     child(props, "tblLayout", type="fixed")
     margins = child(props, "tblCellMar")
     for edge, width in zip(("top", "left", "bottom", "right"), (80, 150, 80, 150)):
@@ -144,6 +184,7 @@ def _table(tbl, total, default):
         props.append(look)
     for col, width in zip(grid, widths):
         col.set(W + "w", str(width))
+    formats = (cfg.cell_format(False), cfg.cell_format(True))
     for row in rows:
         if default:
             row_props = _props(row, "trPr")
@@ -158,33 +199,118 @@ def _table(tbl, total, default):
             tcw = child(tc, "tcW", type="dxa", w=sum(widths[index:end]))
             tc.remove(tcw)
             tc.insert(0, tcw)
-            child(tc, "vAlign", val="center")
+            if not equation and cfg.table != TABLES[0]:
+                edges = child(tc, "tcBorders")
+                for side in ("top", "left", "bottom", "right"):
+                    outer = (side=="top" and row is rows[0]) or (side=="bottom" and row is rows[-1])
+                    if cfg.table == TABLES[1] and (outer or (side=="bottom" and header)):
+                        child(edges, side, val="single", sz=12 if outer else 6, color="000000")
+                    else:
+                        child(edges, side, val="nil")
+            if equation and index == 2:
+                child(tc, "noWrap", val=1)
+            child(tc, "vAlign", val="center" if equation else formats[header].vertical)
             for p in cell.findall(W + "p"):
                 pr = _props(p, "pPr")
                 child(pr, "spacing", before=0, after=0, line=420, lineRule="atLeast")
                 if equation:
                     child(pr, "ind", left=0, right=0, firstLine=0)
                     child(pr, "jc", val=("left", "center", "right")[index])
-                elif header:
-                    if pr.find(W + "jc") is None:
-                        child(pr, "jc", val="center")
-                    for run in p.findall(W + "r"):
-                        child(_props(run, "rPr"), "b")
+                else:
+                    _cell_paragraph(p, pr, formats[header], cfg.cell, header)
             index = end
     return int(equation)
 
 
-def apply_layout(files, default):
+def _fit_images(body, limit):
+    for drawing in body.iter(W+"drawing"):
+        extent = drawing.find(".//{*}extent")
+        if extent is None:
+            continue
+        w, h = int(extent.get("cx", 0)), int(extent.get("cy", 0))
+        if w > limit:
+            for dims in [extent, *drawing.findall(".//{*}xfrm/{*}ext")]:
+                dims.set("cx", str(limit))
+                dims.set("cy", str(round(h * limit / w)))
+
+
+def _references(body):
+    """Pandoc 内部链接转换为 Word 书签和可用 F9 更新的 REF 域。"""
+    links = [(p, link) for p in body.iter(W+"p") for link in p.findall(W+"hyperlink")
+             if re.fullmatch(r"MDW[0-9a-f]{20}", link.get(W+"anchor", ""))]
+    if not links:
+        return False
+    targets = {}
+    def add_target(number, paragraph):
+        key = bookmark(number)
+        # 同号目标无法确定指向，禁止把引用静默指到另一幅图或公式。
+        targets[key] = paragraph if key not in targets else None
+
+    for table in body.iter(W+"tbl"):
+        rows = table.findall(W+"tr")
+        if _numbered(rows):
+            p = rows[0].findall(W+"tc")[2].find(W+"p")
+            if p is not None:
+                add_target("".join(p.itertext()).strip(), p)
+    for p in body.iter(W+"p"):
+        style = p.find(W+"pPr/"+W+"pStyle")
+        if style is not None and style.get(W+"val") in ("ImageCaption", "TableCaption", "Caption"):
+            prefix = re.match(r"[图表]\s*\d+(?:[-.]\d+)*", "".join(p.itertext()))
+            if prefix:
+                add_target(prefix[0], p)
+    used = set()
+    current = max((int(x.get(W+"id", 0)) for x in body.iter(W+"bookmarkStart")), default=0)
+    for parent, link in links:
+        key = link.get(W+"anchor")
+        target = targets.get(key)
+        if target is None:
+            raise ValueError("无法唯一定位交叉引用，请检查题注或编号：" + "".join(link.itertext()))
+        if key not in used:
+            used.add(key)
+            current += 1
+            # 仅圈定题注编号，避免引用时带入整段图名。
+            number = "".join(link.itertext())
+            remaining = len(number)
+            for run in list(target.findall(W+"r")):
+                t = run.find(W+"t")
+                if t is None:
+                    continue
+                value = t.text or ""
+                if len(value) > remaining:
+                    extra = ET.Element(W+"r")
+                    rest = ET.SubElement(extra, W+"t", {"{http://www.w3.org/XML/1998/namespace}space":"preserve"})
+                    t.text, rest.text = value[:remaining], value[remaining:]
+                    target.insert(list(target).index(run)+1, extra)
+                remaining -= len(value)
+                if remaining <= 0:
+                    break
+            if remaining > 0:
+                raise ValueError("无法匹配题注编号：" + number)
+            target.insert(1, ET.Element(W+"bookmarkStart", {W+"id":str(current), W+"name":key}))
+            target.insert(list(target).index(run)+1, ET.Element(W+"bookmarkEnd", {W+"id":str(current)}))
+        link.tag = W+"fldSimple"
+        link.attrib = {W+"instr": " REF " + key + " \\h "}
+        for prop in link.iter(W+"rPr"):
+            for style in prop.findall(W+"rStyle"):
+                prop.remove(style)
+    return True
+
+
+def apply_layout(files, default, settings=None):
     """自定义模板沿用自己的版心和样式，只校准编号公式。"""
     root = ET.fromstring(files["word/document.xml"])
     body = root.find(W + "body")
     section = child(body, "sectPr")
+    cfg = settings or DEFAULT
     total = TEXT_WIDTH
     if default:
-        files["word/styles.xml"] = _styles(files["word/styles.xml"])
+        files["word/styles.xml"] = _styles(files["word/styles.xml"], cfg)
         child(section, "pgSz", w=PAGE_WIDTH, h=PAGE_HEIGHT)
-        child(section, "pgMar", top=1440, right=SIDE, bottom=1440, left=SIDE,
-              header=720, footer=720, gutter=0)
+        margins = {key: round(getattr(cfg, key) * 1440 / 2.54)
+                   for key in ("left", "right", "top", "bottom", "gutter")}
+        child(section, "pgMar", header=850 if cfg.thesis else 720,
+              footer=850 if cfg.thesis else 720, **margins)
+        total = PAGE_WIDTH - sum(margins[k] for k in ("left", "right", "gutter"))
         # Pandoc 缺少此设置时，Word 会以旧版兼容模式重新计算表格宽度。
         settings = files["word/settings.xml"]
         if b'compatibilityMode' not in settings:
@@ -203,8 +329,29 @@ def apply_layout(files, default):
                 props = _props(previous, "pPr")
                 child(props, "keepNext")
                 child(props, "keepLines")
-        for p in body.findall(W + "p"):
+        for index, p in enumerate(body):
+            if p.tag != W+"p":
+                continue
             pr = _props(p, "pPr")
+            style = pr.find(W+"pStyle")
+            name = style.get(W+"val") if style is not None else "Normal"
+            if index and cfg.chapter_break and name == "Heading1" and any(
+                    el.tag in (W+"p", W+"tbl") for el in body[:index]):
+                child(pr, "pageBreakBefore")
+            if name in ("ImageCaption", "TableCaption", "Caption"):
+                child(pr, "jc", val="center")
+                child(pr, "ind", firstLine=0, firstLineChars=0)
+                child(pr, "spacing", before=80, after=80, line=round(cfg.line*20), lineRule="atLeast")
+                if name=="TableCaption":
+                    child(pr, "keepNext")
+                continue
+            if p.find(".//"+W+"drawing") is not None and not any(
+                    (t.text or "").strip() for t in p.iter(W+"t")):
+                child(pr, "jc", val=("center","left","right")[ALIGN.index(cfg.align)])
+                child(pr, "spacing", line=240, lineRule="auto")
+                child(pr, "ind", firstLine=0, firstLineChars=0)
+                child(pr, "keepNext")
+                continue
             if p.find(M + "oMathPara") is not None:
                 child(pr, "keepLines")
                 child(pr, "spacing", before=100, after=100, line=240, lineRule="auto")
@@ -214,18 +361,23 @@ def apply_layout(files, default):
             else:
                 # BodyText 也被表格和列表样式继承。只对正文中有实际文字的段落
                 # 设置首行缩进，不给单独的数学对象或图片增加偏移。
-                style = pr.find(W + "pStyle")
-                name = style.get(W + "val") if style is not None else "Normal"
                 if name in ("FirstParagraph", "BodyText", "Normal") and any(
                         (t.text or "").strip() for t in p.iter(W + "t")):
                     # 字符单位为百分之一字符。480 twip 是 12 磅正文的兼容值。
-                    child(pr, "ind", firstLineChars=200, firstLine=480)
+                    child(pr, "ind", firstLineChars=cfg.indent*100,
+                          firstLine=round(cfg.indent*cfg.size*20))
+                    child(pr, "spacing", before=0, after=int(cfg.after*20), line=int(cfg.line*20),
+                          lineRule="exact" if cfg.fixed else "atLeast")
     else:
         page, margins = section.find(W + "pgSz"), section.find(W + "pgMar")
         if page is not None and margins is not None:
             total = int(page.get(W+"w", PAGE_WIDTH)) - sum(
                 int(margins.get(W+k, SIDE)) for k in ("left", "right"))
-    count = sum(_table(tbl, total, default) for tbl in body.findall(W + "tbl"))
+    count = sum(_table(tbl, total, default, cfg) for tbl in body.findall(W + "tbl"))
+    if default:
+        _fit_images(body, total * 635 * cfg.image // 100)
+    if _references(body):
+        count += 1
     if count or default:
         files["word/document.xml"] = _xml(root)
     return count

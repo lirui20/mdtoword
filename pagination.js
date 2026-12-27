@@ -3,6 +3,352 @@
   const main = document.querySelector("main");
   if (!main || main.dataset.ready) return;
   const send = data => window.previewBridge.postMessage(JSON.stringify(data));
+  // 仅在用户主动选择双向编辑时加载块映射。标准 A4 分页与剪贴板仍走原有路径。
+  const source = document.getElementById("mdw-source");
+  if (source) {
+    const blocks = JSON.parse(source.textContent);
+    const sourceLines = JSON.parse(source.dataset.lines);
+    let version = Number(source.dataset.version);
+    source.remove();
+    main.dataset.ready = "1";
+    main.classList.add("editing");
+    let active = false;
+    const automatic = source.dataset.auto === "1";
+    const numberCell = "table.md2word-equation > tbody > tr > td:last-child";
+    // 编号编辑不替换公式节点，也不发送 Markdown 修改消息。
+    function editNumber(cell, index) {
+      const original = cell.textContent.trim();
+      const current = original.slice(1,-1);
+      const field = document.createElement("input");
+      field.className = "number-input";
+      field.type = "text";
+      field.maxLength = 20;
+      field.autocomplete = "off";
+      field.spellcheck = false;
+      field.setAttribute("aria-label","公式编号");
+      field.value = current;
+      const hint = document.createElement("span");
+      hint.className = "number-hint";
+      hint.setAttribute("role","status");
+      hint.textContent = (/[.-]/.test(current) ? "本章" : "全文") + "连续编号 · Enter 确认 · Esc 取消";
+      cell.title = "";
+      cell.classList.add("number-edit");
+      cell.append(field, hint);
+      // 当前行靠近视口底部时将说明放到上方。
+      if (hint.getBoundingClientRect().bottom > window.innerHeight) hint.classList.add("above");
+      window.getSelection()?.removeAllRanges();
+      field.focus({preventScroll:true});
+      field.select();
+
+      function close() {
+        field.onblur = null;
+        document.removeEventListener("pointerdown", outside, true);
+        field.remove();
+        hint.remove();
+        cell.classList.remove("number-edit");
+        cell.title = "双击修改编号";
+        active = false;
+        delete window.finishNumberEdit;
+      }
+      function commit() {
+        if (field.readOnly) return;
+        const value = field.value.trim();
+        if (value === current) return close();
+        field.readOnly = true;
+        send({type:"edit-number",version,index,current,value});
+      }
+      function outside(e) {
+        if (!cell.contains(e.target) && e.button === 0) commit();
+      }
+      field.onkeydown = e => {
+        if (field.readOnly || e.isComposing || e.keyCode===229) return;
+        if (e.key==="Escape") {e.preventDefault(); close();}
+        if (e.key==="Enter") {e.preventDefault(); commit();}
+      };
+      window.finishNumberEdit = (v, change, error) => {
+        if (v!==version || !field.readOnly) return;
+        if (error) {
+          field.readOnly = false;
+          field.setAttribute("aria-invalid","true");
+          hint.classList.add("invalid");
+          hint.textContent = error;
+          field.focus({preventScroll:true});
+          field.select();
+          return;
+        }
+        close();
+        // 一次遍历内完成替换，避免相邻编号相互覆盖。仅处理真实的交叉引用。
+        const [oldPrefix,oldStart,prefix,start,count] = change;
+        const replacements = new Map();
+        for (let i=0; i<count; i++)
+          replacements.set("(" + oldPrefix + (oldStart+i) + ")", "(" + prefix + (start+i) + ")");
+        for (const node of main.querySelectorAll(numberCell + ", span.mdw-ref")) {
+          const next = replacements.get(node.textContent.trim());
+          if (next) node.textContent = next;
+        }
+      };
+      field.onblur = commit;
+      document.addEventListener("pointerdown", outside, true);
+    }
+    if (automatic) for (const cell of main.querySelectorAll(numberCell)) {
+      cell.classList.add("editable-number");
+      cell.title = "双击修改编号";
+    }
+
+    // 源码使用左侧的实际行号。长行折行时留空，不额外增加行号。
+    function formulaEditor(box, field, index, first, number) {
+      box.classList.add("formula-editor");
+      const title = document.createElement("div");
+      title.className = "formula-title";
+      const heading = document.createElement("strong");
+      heading.textContent = "编辑公式" + (number ? "  " + number : "");
+      const current = document.createElement("span");
+      title.append(heading,current);
+      const row = document.createElement("div");
+      row.className = "source-row";
+      const gutter = document.createElement("div");
+      gutter.className = "source-lines";
+      gutter.setAttribute("aria-hidden","true");
+      const measure = document.createElement("div");
+      measure.className = "measure-lines";
+      measure.setAttribute("aria-hidden","true");
+      field.before(title,row);
+      row.append(gutter,field,measure);
+      field.setAttribute("aria-label","LaTeX 公式源码");
+      field.spellcheck = false;
+      let previous = -1, pending = 0;
+      function highlight() {
+        const active = field.value.slice(0,field.selectionEnd).split("\n").length - 1;
+        if (previous !== active) {
+          gutter.children[previous]?.classList.remove("current");
+          previous = active;
+          current.textContent = "Markdown 第 " + (first + active) + " 行";
+          send({type:"edit-line",version,index,line:first+active});
+        }
+        gutter.children[active]?.classList.add("current");
+        gutter.scrollTop = field.scrollTop;
+      }
+      function layout() {
+        pending = 0;
+        if (field.readOnly || !field.isConnected) return;
+        if (field.value.length > 32768) {
+          measure.replaceChildren();
+          gutter.replaceChildren();
+          highlight();
+          return;
+        }
+        const lines = field.value.split("\n");
+        // 仅测量正在编辑的公式，并合并同一帧内的多次键入。
+        measure.style.width = field.clientWidth + "px";
+        measure.replaceChildren(...lines.map(text=>{
+          const el = document.createElement("div");
+          el.textContent = text || "\u200b";
+          return el;
+        }));
+        const heights = Array.from(measure.children, el=>el.offsetHeight);
+        gutter.replaceChildren(...heights.map((height,i)=>{
+          const el = document.createElement("div");
+          el.textContent = first+i;
+          el.style.height = height+"px";
+          return el;
+        }));
+        highlight();
+      }
+      const refresh = () => {if (!pending) pending = requestAnimationFrame(layout);};
+      field.addEventListener("input",refresh);
+      field.addEventListener("scroll",()=>{gutter.scrollTop = field.scrollTop;});
+      for (const name of ["click","keyup","select","selectionchange"]) field.addEventListener(name,highlight);
+      new ResizeObserver(refresh).observe(field);
+      refresh();
+    }
+    // 常规输入只同步原文。数学预览使用独立序号更新局部节点，不重载页面。
+    function liveMath(box, field, actions, index, initial) {
+      const panel = document.createElement("div");
+      panel.className = "live-math";
+      const status = document.createElement("div");
+      status.className = "math-state";
+      const output = document.createElement("div");
+      output.className = "math-result";
+      panel.append(status, output);
+      if (initial) output.append(initial.cloneNode(true));
+      status.textContent = "公式预览";
+      let seq = 0, timer = 0, last = 0;
+      function request() {
+        if (field.readOnly) return;
+        const text = field.value;
+        if (!initial && !panel.isConnected && !/\$|\\(?:\(|\[)|(?:\x60{3,}|~{3,})math\b/.test(text)) return;
+        if (!panel.isConnected) box.insertBefore(panel, actions);
+        seq++;
+        clearTimeout(timer);
+        if (text.length > 32768) {
+          panel.classList.add("pending");
+          status.textContent = "当前编辑块过长，完成后查看排版";
+          return;
+        }
+        // 短暂停顿后渲染，持续输入时也定期取最新内容。
+        timer = setTimeout(() => {
+          last = performance.now();
+          const caret = Array.from(field.value.slice(0,field.selectionEnd)).length;
+          send({type:"math-preview", version, index, seq, text:field.value, caret});
+        }, Math.max(0, Math.min(75, last + 180 - performance.now())));
+      }
+      window.showLiveMath = (v, block, id, markup, error) => {
+        if (v !== version || block !== index || id !== seq || field.readOnly) return;
+        if (error) {
+          panel.classList.add("pending");
+          status.textContent = error + (output.firstChild ? " · 显示上次结果" : "");
+          return;
+        }
+        // 仅接受本地转换并经同一预览白名单过滤的 MathML。
+        const math = new DOMParser().parseFromString(markup,"text/html").body.firstElementChild;
+        if (!math || math.localName !== "math") return;
+        panel.classList.remove("pending");
+        status.textContent = "公式预览";
+        output.replaceChildren(math);
+      };
+      if (initial) box.insertBefore(panel, actions);
+      else request();
+      // 光标移到同段另一条行内公式时切换预览。
+      function reposition() {
+        if (panel.isConnected && !/^\s*(?:\$\$|\\\[)/.test(field.value)) request();
+      }
+      field.addEventListener("click", reposition);
+      field.addEventListener("keyup", e => {
+        if (!e.isComposing && /^(Arrow|Home|End)/.test(e.key)) reposition();
+      });
+      return {request, stop() {clearTimeout(timer); seq++;}};
+    }
+    for (const box of main.querySelectorAll(':scope > div[class^="mdw-"]')) {
+      const index = Number(box.className.slice(4));
+      if (typeof blocks[index] !== "string") continue;
+      box.title = "双击编辑，Ctrl + Enter 完成，Esc 撤销本次编辑";
+      box.ondblclick = event => {
+        event.stopPropagation();
+        if (active) return;
+        active = true;
+        const numberTarget = event.target.closest(".editable-number");
+        if (numberTarget) return editNumber(numberTarget,index);
+        box.title = "";
+        const old = blocks[index];
+        const field = document.createElement("textarea");
+        const note = document.createElement("small");
+        const actions = document.createElement("div");
+        actions.className = "edit-actions";
+        const accept = document.createElement("button");
+        const cancel = document.createElement("button");
+        accept.type = cancel.type = "button";
+        accept.textContent = "完成";
+        cancel.textContent = "取消";
+        accept.title = "完成编辑 (Ctrl + Enter)";
+        cancel.title = "撤销本次编辑 (Esc)";
+        note.textContent = "Ctrl + Enter 完成 · Esc 取消";
+        actions.append(note, cancel, accept);
+        // 普通标题直接编辑文字。管道表格双击单元格只修改该格，其余情况编辑局部源码。
+        let begin = (old.match(/^#{1,6}[ \t]+(?![\s\S]*\n)/) || [""])[0].length;
+        let end = old.length;
+        const cell = event.target.closest("td,th");
+        if (cell && !cell.closest(".md2word-equation")) {
+          const lines = old.split("\n");
+          const row = cell.parentNode.rowIndex;
+          const r = row === 0 ? 0 : row + 1;
+          const line = lines[r] || "";
+          const stops = [...line.matchAll(/\|/g)].map(m=>m.index);
+          if (/^\s*\|/.test(line) && /\|\s*$/.test(line) && !line.includes("\\|")
+              && stops.length === cell.parentNode.cells.length + 1 && /^\s*\|/.test(lines[0])) {
+            const col = cell.cellIndex;
+            const offset = r ? lines.slice(0,r).join("\n").length + 1 : 0;
+            begin = offset + stops[col] + 1;
+            end = offset + stops[col+1];
+          }
+        }
+        const target = event.target.closest("math");
+        const initial = target || (cell && !cell.closest(".md2word-equation") ? cell : box).querySelector("math");
+        // 相邻公式没有空行时，按点中的公式定位，避免把邻近公式一并交给编辑框。
+        if (target?.getAttribute("display") === "block" && !begin && end === old.length) {
+          const displayed = Array.from(box.querySelectorAll('math[display="block"]'));
+          const matches = [...old.matchAll(/(?<!\\)\$\$[\s\S]*?(?<!\\)\$\$|\\\[[\s\S]*?\\\]/g)];
+          if (matches.length === displayed.length) {
+            const match = matches[displayed.indexOf(target)];
+            if (match) {
+              begin = match.index;
+              end = begin + match[0].length;
+            }
+          }
+        }
+        field.value = old.slice(begin,end);
+        const before = old.slice(0,begin), after = old.slice(end);
+        const scroll = window.scrollY;
+        const number = initial?.closest(".md2word-equation")?.querySelector("td:last-child")?.textContent.trim();
+        box.replaceChildren(field,actions);
+        if (initial) {
+          const first = sourceLines[index] + before.split("\n").length - 1;
+          formulaEditor(box, field, index, first, number);
+          note.textContent = "Ctrl + Enter 完成  ·  Esc 取消";
+        }
+        const live = liveMath(box,field,actions,index,initial);
+        field.focus();
+        function adjust() {
+          field.style.height = "auto";
+          field.style.height = Math.min(500, field.scrollHeight+8) + "px";
+        }
+        adjust();
+        // 编辑公式时把光标放在公式内容末尾，保留定界符、标签和编号。
+        const text = field.value;
+        const math = /^\s*(?:\$\$|\\\[|(?:\x60{3,}|~{3,})math\b)/.test(text);
+        const suffix = math && text.match(/(?:\s*\\(?:tag|label)\s*\{[^{}]*\})*\s*(?:\$\$|\\\]|\n\s*(?:\x60{3,}|~{3,}))\s*$/);
+        if (suffix) field.setSelectionRange(suffix.index, suffix.index);
+        else if (target) {
+          const tex = target.querySelector("annotation")?.textContent;
+          const position = tex ? text.indexOf(tex) : -1;
+          if (position >= 0) field.setSelectionRange(position + tex.length,position + tex.length);
+        } else field.select();
+        // 只在打开公式时露出预览和操作按钮，键入时不反复滚动。
+        if (initial && box.offsetHeight < window.innerHeight) box.scrollIntoView({block:"nearest"});
+
+        let composing = false;
+        const change = (done=false, undo=false) => {
+          if (field.readOnly) return;
+          if (!done) { adjust(); live.request(); }
+          else live.stop();
+          send({type:"edit",version,index,done,scroll,
+                text:undo ? old : before + field.value + after});
+        };
+        function finish(undo) {
+          if (field.readOnly || composing) return;
+          change(true,undo);
+          field.readOnly = true;
+          accept.disabled = cancel.disabled = true;
+          note.textContent = "正在刷新预览…";
+        }
+        field.oncompositionstart = () => {composing = true; live.stop();};
+        field.oncompositionend = () => {composing = false; change();};
+        field.oninput = e => {if (!composing && !e.isComposing) change();};
+        field.onkeydown = e => {
+          if (composing || e.isComposing || e.keyCode === 229) return;
+          if (e.key === "Escape" || (e.ctrlKey && e.key === "Enter")) {
+            e.preventDefault();
+            finish(e.key === "Escape");
+          }
+        };
+        window.resumeBlockEdit = nextVersion => {
+          if (!field.readOnly || nextVersion <= version) return;
+          version = nextVersion;
+          field.readOnly = accept.disabled = cancel.disabled = false;
+          note.textContent = "排版失败，请修改后再完成，或点取消";
+          live.request();
+          field.focus();
+        };
+        accept.onclick = () => finish(false);
+        cancel.onclick = () => finish(true);
+        // 切换窗口、输入法候选框等也会触发 blur，只有用户在预览内主动点到块外才提交。
+        document.addEventListener("click", e => {
+          if (!box.contains(e.target) && e.button === 0) finish(false);
+        });
+      };
+    }
+    send({type:"edit-ready", version});
+    return;
+  }
   const original = main.cloneNode(true);
   const pages = [];
   let area, current = 0, bottom;
@@ -192,6 +538,7 @@
         const p = document.createElement("p");
         p.append(n); n = p;
       }
+      if (n.style.pageBreakBefore === "always" && area.childElementCount) nextPage();
       if (n.matches("table")) placeTable(n);
       else if (n.matches("ul,ol")) placeList(n);
       else {

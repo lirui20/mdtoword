@@ -1,0 +1,329 @@
+"""Regression checks for conversion, references and the editable preview."""
+import dataclasses
+import re
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
+
+import md2word as app
+import linked_edit
+import live_math
+import thesis
+from conversion_io import assign_destinations, convert_job, embed_images, merged_source, safe_extra
+from word_layout import W, M
+
+GRAD = list(thesis.PRESETS.values())[2]
+SAMPLE = r"""# 第2章 传动系统
+
+轴的转矩见式 \eqref{eq:torque}。见\ref{fig:axis}、\ref{tbl:speed}。
+
+$$T=9550\frac{P}{n}\label{eq:torque}$$
+
+![传动系统](logo/logo.png){#fig:axis}
+
+| 参数 | 数值 |
+|---|---:|
+| 转速 | 1450 |
+| 功率 | 4 |
+
+: 设计参数 {#tbl:speed}
+
+$$a=b$$
+
+# 第3章 校核
+
+$$d=1$$"""
+
+
+RADAR = r"""# 第三章 雷达性能分析
+
+雷达最大探测距离的计算公式如下。
+
+$$R_{\max}=\left[\frac{P_t G^2\lambda^2\sigma}{(4\pi)^3 S_{\min} L}\right]^{\frac{1}{4}}$$
+
+| 信噪比/dB | 检测概率/% | 虚警概率/% | 距离均方根误差/m | 速度均方根误差/(m·s⁻¹) |
+| ---: | ---: | ---: | ---: | ---: |
+| -10 | 52.36 | 8.52 | 1.285 | 0.862 |
+| -5 | 68.75 | 5.31 | 0.936 | 0.645 |
+| 0 | 82.43 | 3.12 | 0.652 | 0.423 |
+| 5 | 91.68 | 1.56 | 0.384 | 0.286 |
+| 10 | 96.82 | 0.73 | 0.215 | 0.152 |
+| 15 | 98.96 | 0.25 | 0.126 | 0.086 |
+| 20 | 99.85 | 0.08 | 0.068 | 0.042 |
+
+: 不同信噪比下的雷达检测性能"""
+
+
+DOPPLER = r"""# 第2章 多普勒效应
+
+由式 \eqref{eq:fd} 得到径向速度。原始记录 (2.2) 保持不变。
+
+$$\lambda = \frac{c}{f_0}$$
+
+$$f_d = \frac{2 v_r}{\lambda} = \frac{2 v_r f_0}{c}\label{eq:fd}$$
+
+$$v_r=\frac{\lambda f_d}{2}$$
+
+# 第3章 探测距离
+
+$$R=\frac{ct}{2}$$"""
+
+
+def numbers(text):
+    return re.findall(r'mdw-number="([^"]+)"', text)
+
+
+class EditingTests(unittest.TestCase):
+    def test_live_formula_detection(self):
+        text = r"输入 $P_i$，输出 \(\sqrt{x}\)。"
+        self.assertEqual(("InlineMath", "P_i"), live_math.formula_at(text, 5))
+        self.assertEqual(("InlineMath", r"\sqrt{x}"), live_math.formula_at(text, len(text)-4))
+        self.assertEqual(("DisplayMath", r"T_1"), live_math.formula_at(
+            r"\[T_1\label{eq:a}\tag{3-2}\]", 4))
+        self.assertEqual(("DisplayMath", r"E=mc^2"), live_math.formula_at("~~~math\nE=mc^2\n~~~", 8))
+        self.assertIsNone(live_math.formula_at("~~~python\nprint('$$x$$')\n~~~", 15))
+
+    def test_config(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(thesis, "config_path", return_value=Path(tmp)/"layout.json"):
+            cfg = dataclasses.replace(GRAD, size=12.0, line=21.5, resource=tmp)
+            thesis.save_layout(cfg)
+            self.assertEqual(cfg, thesis.load_layout())
+            thesis.config_path().write_bytes(b'{"size":100}')
+            self.assertEqual(thesis.DEFAULT, thesis.load_layout())
+
+    def test_numbering(self):
+        text = "# 第2章 计算\n\n" + r"$$x$$" + "\n\n" + r"$$a\tag{2-1}$$" + "\n\n# 第3章\n\n" + r"\[b\]"
+        result, errors = thesis.prepare(text, GRAD)
+        self.assertEqual(["2-1","2-2","3-1"], numbers(result))
+        self.assertNotIn(r"\tag", result)
+        self.assertIn(r"$$a\tag{2-1}$$", thesis.prepare(text, thesis.DEFAULT)[0])
+        self.assertFalse(errors)
+        code = "~"*3 + "python\n\n" + text + "\n~~~"
+        self.assertEqual((code, []), thesis.prepare(code, GRAD))
+        self.assertEqual([(0, len(code))], linked_edit.blocks(code))
+
+    def test_problems_and_refs(self):
+        raw = r"$$x\tag{2}$$   $$y\tag{2}$$   $$z\tag{5}$$" + "\n" + r"\ref{missing}" + "\n$$p"
+        _, problems = thesis.prepare(raw, GRAD)
+        for word in ("重复", "跳至", "第 2 行", "第 3 行"):
+            self.assertIn(word, str(problems))
+        result, errors = thesis.prepare(SAMPLE, GRAD)
+        self.assertFalse(errors)
+        self.assertIn("见式 (2-1)。见图2-1、表2-1。", result)
+        self.assertEqual(["2-1","2-2","3-1"], numbers(result))
+
+    def test_equation_modes(self):
+        text = r"""# 第三章
+行内 $x$，见式 \eqref{eq:a}。
+
+$$a\label{eq:a}$$
+
+\[b\]
+
+# 第4章
+~~~math
+c
+~~~
+"""
+        self.assertEqual([], numbers(thesis.prepare("$$x$$", thesis.DEFAULT)[0]))
+        for settings, expected in (
+            ({}, ["3.1", "3.2", "4.1"]),
+            (dict(numbering="全文连续"), ["1", "2", "3"]),
+            (dict(chapter_mode="自定义章节号", chapter=7, start=2), ["7.2", "7.3", "7.4"]),
+            (dict(separator=thesis.SEPARATORS[1]), ["3-1", "3-2", "4-1"]),
+        ):
+            layout = dataclasses.replace(thesis.BASE, **settings)
+            out, errors = thesis.prepare(text, layout)
+            self.assertFalse(errors)
+            self.assertEqual(expected, numbers(out))
+            self.assertNotIn(r"\tag", out)
+            self.assertIn(f"见式 ({expected[0]})", out)
+            self.assertIn("见图2-1、表2-1", thesis.prepare(SAMPLE, layout)[0])
+
+    def test_renumber_chapter(self):
+        plan = thesis.EquationPlan(linked=True)
+        def render(text=DOPPLER):
+            doc, errors = thesis.prepare(text, thesis.BASE, equations=plan)
+            self.assertFalse(errors)
+            self.assertNotIn(r"\tag", doc)
+            return numbers(doc)
+        self.assertEqual(render(), ["2.1", "2.2", "2.3", "3.1"])
+        for bad in ("1", "0", "2.0", "3.5", "-1", "2x5", "4.1001", ""):
+            with self.assertRaises(ValueError):
+                plan.renumber("2.2", bad)
+        self.assertEqual({}, plan.overrides)
+        plan.renumber("2.2", "（2.5）")
+        self.assertEqual(render(), ["2.4", "2.5", "2.6", "3.1"])
+        self.assertEqual(render(DOPPLER.replace("$$f_d", "$$a$$\n\n$$f_d")),
+                         ["2.4", "2.5", "2.6", "2.7", "3.1"])
+        self.assertEqual(render(DOPPLER.replace(r"$$\lambda = \frac{c}{f_0}$$", "")),
+                         ["2.4", "2.5", "3.1"])
+        plan.renumber("2.5", "7.8")
+        self.assertEqual(render(), ["7.7", "7.8", "7.9", "3.1"])
+        self.assertEqual(render(DOPPLER + "\n\n# 第7章\n\n$$e$$"),
+                         ["2.7", "2.8", "2.9", "3.1", "7.1"])
+
+    def test_renumber_document(self):
+        for layout, prefix in ((dataclasses.replace(thesis.BASE, numbering="全文连续"), ""),
+                               (dataclasses.replace(GRAD, chapter_mode="自定义章节号", chapter=5), "5-")):
+            plan = thesis.EquationPlan()
+            thesis.prepare(DOPPLER, layout, equations=plan)
+            plan.renumber(prefix+"3", "8")
+            doc, problems = thesis.prepare(DOPPLER, layout, equations=plan)
+            self.assertFalse(problems)
+            self.assertEqual(numbers(doc), [prefix+str(i) for i in (6, 7, 8, 9)])
+            self.assertIn("由式 ("+prefix+"7)", doc)
+            self.assertIn("原始记录 (2.2)", doc)
+            self.assertNotIn(r"\tag", doc)
+
+    def test_duplicate_destinations(self):
+        jobs = [dict(cmd=["pandoc", "-o", name], dst=name, overwrite=True)
+                for name in ("A.docx","a.docx","A (2).docx","A.docx")]
+        assign_destinations(jobs)
+        self.assertEqual([j["dst"] for j in jobs], ["A.docx","a (3).docx","A (2).docx","A (4).docx"])
+        self.assertFalse(jobs[1]["overwrite"])
+        self.assertEqual(jobs[1]["cmd"][-1], jobs[1]["dst"])
+        with self.assertRaises(ValueError):
+            safe_extra(["--output=other.docx"])
+
+    def test_timeout(self):
+        with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("pandoc", 1)):
+            with self.assertRaisesRegex(RuntimeError, "超过"):
+                app._run_markdown_conversion(["pandoc", __file__], timeout=1)
+
+
+@unittest.skipUnless(app.find_pandoc(), "Pandoc required")
+class ConversionTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.dst = self.root / "结果.docx"
+        lua = self.root / "filter.lua"
+        lua.write_text(app.LUA_EQNO, encoding="utf8")
+        self.opts = thesis.Options(dataclasses.replace(GRAD, resource=str(Path(__file__).resolve().parent)))
+        self.opts.extend(["-f", "markdown+tex_math_single_backslash", "--lua-filter", str(lua)])
+        self.pandoc = app.find_pandoc()
+
+    def export(self, text):
+        app._export_docx(self.dst, markdown=text, pandoc=self.pandoc, opts=self.opts)
+
+    def test_radar_table_and_equation(self):
+        self.opts.layout = list(thesis.PRESETS.values())[1]
+        self.export(RADAR.replace("。", r"，见式 \eqref{eq:rad}。").replace("}$$", r"}\label{eq:rad}$$"))
+        with ZipFile(self.dst) as z:
+            root = ET.fromstring(z.read("word/document.xml"))
+        eq, tbl = root.iter(W+"tbl")
+        self.assertEqual("(3.1)", "".join(next(root.iter(W+"fldSimple")).itertext()))
+        self.assertEqual("right", list(eq.iter(W+"jc"))[-1].get(W+"val"))
+        for tag in ("jc", "vAlign"):
+            self.assertEqual(["center"] * 40, [next(c.iter(W+tag)).get(W+"val") for c in tbl.iter(W+"tc")])
+        raw = app._run_markdown_conversion([self.pandoc, str(self.dst), "-f", "docx", "-t", "html", "--mathml"])
+        html = app._build_cf_html(app.clipboard_html(raw.stdout, self.opts.layout)).decode()
+        self.assertEqual(41, html.count('<p align="center"'))  # 40 个普通单元格和一条公式
+        self.assertEqual(1, html.count('<p align="right"'))
+
+    def test_table_styles(self):
+        self.opts.layout = dataclasses.replace(thesis.DEFAULT, cell_font="黑体", cell_latin="Arial",
+            header_align="左对齐", cell_align="右对齐", cell_vertical="靠上",
+            header_style="常规", cell_style="加粗斜体")
+        self.export("| 参数 | 数据 |\n|:---|:---|\n| 数值 | 11 |")
+        with ZipFile(self.dst) as z:
+            tbl = next(ET.fromstring(z.read("word/document.xml")).iter(W+"tbl"))
+        for i, c in enumerate(tbl.iter(W+"tc")):
+            self.assertEqual("left" if i < 2 else "right", next(c.iter(W+"jc")).get(W+"val"))
+            self.assertEqual("top", next(c.iter(W+"vAlign")).get(W+"val"))
+            fonts = next(c.iter(W+"rFonts"))
+            self.assertEqual(("黑体", "Arial"), (fonts.get(W+"eastAsia"), fonts.get(W+"ascii")))
+            for tag in ("b", "i"):
+                self.assertEqual(i >= 2, next(c.iter(W+tag), None) is not None)
+        raw = '<table><tr><td style="text-align: right;">11</td></tr></table>'
+        follow = dataclasses.replace(thesis.DEFAULT, cell_align="跟随 Markdown")
+        self.assertIn('td align="right"', app.clipboard_html(raw, follow))
+        self.assertIn('td align="center"', app.clipboard_html(raw))
+
+    def test_number_metadata(self):
+        self.opts.layout = thesis.BASE
+        self.opts.equations = thesis.EquationPlan({"2.": ("6.", 4)})
+        self.export(DOPPLER + "\n\n~~~math\nv=1\n~~~\n\n" + r"\[x=y\]")
+        with ZipFile(self.dst) as z:
+            xml = z.read("word/document.xml")
+            root = ET.fromstring(xml)
+        self.assertNotIn(b"mdw-number", xml)
+        self.assertNotIn(b"\\tag", xml)
+        self.assertEqual(["(6.4)", "(6.5)", "(6.6)", "(3.1)", "(3.2)", "(3.3)"],
+                         ["".join(list(t.iter(W+"tc"))[-1].itertext()) for t in root.iter(W+"tbl")])
+        field = next(root.iter(W+"fldSimple"))
+        self.assertEqual("(6.5)", "".join(field.itertext()))
+        self.assertIn(field.get(W+"instr").split()[1], {b.get(W+"name") for b in root.iter(W+"bookmarkStart")})
+        self.assertEqual(6, len(list(root.iter(M+"oMath"))))
+
+    def test_live_math_process(self):
+        with live_math.start_pandoc(self.pandoc) as proc:
+            try:
+                def display(tex):
+                    return live_math.render(proc, "DisplayMath", tex)
+                self.assertIn("<mfrac>", display(r"\frac{1}{2}"))
+                self.assertEqual("", display(r"\frac{x}{"))
+                self.assertIn("<msqrt>", display(r"\sqrt{1+x^2}"))
+                self.assertIn("<mtable>", display(r"\begin{bmatrix}a&b\\c&d\end{bmatrix}"))
+                self.assertNotIn("<script>", display(r"\text{<script>}"))
+                self.assertIsNone(proc.poll())
+            finally:
+                proc.stdin.close()
+
+    def test_thesis_doc(self):
+        self.export(SAMPLE)
+        with ZipFile(self.dst) as z:
+            self.assertTrue(any(n.startswith("word/media/") for n in z.namelist()))
+            root = ET.fromstring(z.read("word/document.xml"))
+            xml = z.read("word/document.xml").decode()
+        fields = list(root.iter(W+"fldSimple"))
+        self.assertEqual(len(fields), 3)
+        names = {b.get(W+"name") for b in root.iter(W+"bookmarkStart")}
+        for field in fields:
+            self.assertIn(field.get(W+"instr").split()[1], names)
+        self.assertEqual(len(list(root.iter(M+"oMath"))), 3)
+        self.assertIn('w:firstLineChars="200"', xml)
+        self.assertIn('w:line="400"', xml)
+        self.assertIn("w:pageBreakBefore", xml)
+        self.assertIn('w:insideV w:val="nil"', xml)
+        self.assertIn('w:bottom w:val="single" w:sz="6"', xml)
+        self.assertLess(xml.index("表2-1</w:t></w:r><w:bookmarkEnd"), xml.index("1450"))
+        proc = app._run_markdown_conversion([self.pandoc, self.dst, "-f","docx","-t","html","--mathml"])
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("data:image/png", app.preview_page(embed_images(proc.stdout, self.dst)))
+
+    def test_preserve_output(self):
+        self.dst.write_bytes(b"old")
+        src = self.root / "in.md"
+        src.write_text("![test](missing.png)", encoding="utf8")
+        job = dict(dst=str(self.dst), cmd=[self.pandoc,str(src),"-o",str(self.dst),*self.opts],
+                   overwrite=True, settings=GRAD)
+        with self.assertRaisesRegex(RuntimeError, "missing.png"):
+            convert_job(job, app._run_markdown_conversion, app._normalize_equation_tables_docx)
+        with self.assertRaisesRegex(ValueError, "找不到引用"):
+            self.export(r"见\ref{fig:missing}")
+        self.assertEqual(self.dst.read_bytes(), b"old")
+        self.assertFalse(list(self.root.glob(".md2word_*")))
+
+    def test_merged_images(self):
+        sources = []
+        for folder in ["图 A","图 B"]:
+            src = self.root/folder/"report.md"
+            src.parent.mkdir()
+            img = src.parent/"传动 图.png"
+            img.write_bytes((Path(__file__).parent/"logo"/"logo.png").read_bytes())
+            src.write_text("![图片](<传动 图.png>)", encoding="utf8")
+            expanded = merged_source(src)
+            self.assertIn(img.resolve().as_posix(), expanded)
+            proc = app._run_markdown_conversion([self.pandoc,src,"-t","html",*self.opts],settings=GRAD)
+            self.assertIn("data:image/png", embed_images(proc.stdout, src))
+            sources.append(expanded)
+        self.export("\n\n".join(sources))
+        with ZipFile(self.dst) as z:
+            self.assertEqual(2, z.read("word/document.xml").count(b"<w:drawing>"))

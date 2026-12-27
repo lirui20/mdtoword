@@ -24,6 +24,8 @@ def run():
     app = wx.App(False)
     system_clipboard = wx.TheClipboard
     f = m.MainFrame()
+    from thesis import DEFAULT
+    f.layout = DEFAULT
     card = f.preview
     assert not card.basic
     v = card.view
@@ -60,9 +62,26 @@ def run():
     wx.FileDialog = Dialog
 
     def js(expr):
-        ok, val = v.RunScript("JSON.stringify((()=>{" + expr + "})())")
-        assert ok, val
-        return json.loads(val)
+        # WebView2 同时推送公式时，RunScript 可能先收到另一个异步调用的空结果。
+        # 用本次断言的唯一标记匹配返回值，保证每条输入操作只执行一次。
+        token = "test-" + str(time.monotonic_ns()) + ":"
+        result = []
+        def receive(event):
+            event.Skip()
+            value = event.GetString()
+            if value.startswith(token):
+                result.append(value[len(token):])
+        v.Bind(wx.html2.EVT_WEBVIEW_SCRIPT_RESULT, receive)
+        try:
+            v.RunScriptAsync(json.dumps(token) + "+JSON.stringify((()=>{" + expr + "})())")
+            deadline = time.monotonic() + 3
+            while not result and time.monotonic() < deadline:
+                wx.YieldIfNeeded()
+                time.sleep(.002)
+            assert result, expr[:120]
+            return json.loads(result[0])
+        finally:
+            v.Unbind(wx.html2.EVT_WEBVIEW_SCRIPT_RESULT, handler=receive)
 
     def wait(condition):
         for _ in range(150):
@@ -303,6 +322,268 @@ def run():
         assert 'SimHei' in metrics[0] and metrics[1]=='0px'
         assert metrics[2][:4]==['32px','32px','0px','32px']
         assert metrics[2][4:] and all(x=='0px' for x in metrics[2][4:])
+        from layout_dialog import LayoutDialog
+        from thesis import PRESETS
+        with LayoutDialog(f, f.layout) as dlg:
+            for layout in PRESETS.values():
+                dlg.set_layout(layout)
+                assert dlg.result() == layout, dlg.result()
+            dlg.set_layout(DEFAULT)
+            assert not dlg.auto.GetValue()
+            dlg.auto.SetValue(True)
+            dlg._number_preview()
+            assert "(3.2)" in dlg.example.Label and not dlg.fields["chapter"].IsEnabled()
+            dlg.fields["chapter_mode"].SetStringSelection("自定义章节号")
+            dlg.fields["chapter"].SetValue(7)
+            dlg._number_preview()
+            assert "(7.1)" in dlg.example.Label and dlg.fields["chapter"].IsEnabled()
+            dlg.fields["numbering"].SetStringSelection("全文连续")
+            dlg._number_preview()
+            assert "(1)" in dlg.example.Label and not dlg.fields["chapter"].IsEnabled()
+        linked = "# 标题\n\n初始文字\n\n| 键 | 值 |\n|---|---|\n| 参数 | 12 |\n\n$$a=b$$"
+        f.txt_md.SetValue(linked)
+        card.btn_link._emit()
+        def ready():
+            if not f._linked or f._preview_input != f.txt_md.GetValue():
+                return False
+            ok, value = v.RunScript("!!document.querySelector('main.editing .mdw-1 p') && !document.querySelector('textarea')")
+            return ok and value == "true"
+        yield from wait(ready)
+        for selector, value, prev in [(".mdw-1 p","中文修订🔥","初始文字"),
+                                      (".mdw-2 tbody td:last-child"," 395 "," 12 "),
+                                      (".mdw-3","$$x=y$$","$$a=b$$")]:
+            assert js("""const el=document.querySelector('%s');
+            el.dispatchEvent(new MouseEvent("dblclick",{bubbles:true}));
+            const field=document.querySelector("textarea");
+            if (!field) return false;
+            field.value='%s';field.dispatchEvent(new Event("input"));return true;"""%(selector,value))
+            linked = linked.replace(prev,value)
+            yield from wait(lambda: f.txt_md.GetValue()==linked)
+            js('document.querySelector(".edit-actions button:last-child").click();return true')
+            yield from wait(ready)
+        # 晚到的语法着色事件曾在第一个符号之后重载整个 WebView。
+        def open_formula():
+            assert js("""const box=document.querySelector(".mdw-3 math");
+                box.dispatchEvent(new MouseEvent("dblclick",{bubbles:true}));
+                const t=document.querySelector('textarea');
+                return t.selectionStart===t.selectionEnd && t.selectionStart===t.value.indexOf('$$',2);""")
+        open_formula()
+        generation, version = card.generation, f._version
+        eq = "$$x=y$$"
+        for i, ch in enumerate(r"+\frac{a}{b}"):
+            assert js("""const t=document.querySelector('textarea');
+                if (!t || t.readOnly || document.activeElement!==t) return false;
+                t.setRangeText(%s,t.selectionStart,t.selectionEnd,'end');
+                t.dispatchEvent(new InputEvent('input'));return true;""" % json.dumps(ch))
+            new_eq = eq[:-2]+ch+"$$"
+            linked = linked.replace(eq,new_eq)
+            eq = new_eq
+            yield from wait(lambda: f.txt_md.GetValue()==linked)
+            yield 1050 if i in (0,5) else 35
+            assert (card.generation, f._version) == (generation, version)
+        assert js("""const t=document.querySelector("textarea");
+            t.blur();t.focus();t.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter"}));
+            return !t.readOnly && t.value===%s;""" % json.dumps(eq))
+        yield 650
+        assert (card.generation, f._version) == (generation, version)
+        # 不提交也必须看到分式，暂时不完整时保留上一帧，连续更新复用同一进程。
+        yield from wait(lambda: js("return !!document.querySelector('.math-result mfrac')"))
+        worker = f._math_session
+        proc = worker.process
+        def edit_tex(value):
+            return js("""const t=document.querySelector('textarea');
+                t.value=%s;t.dispatchEvent(new InputEvent('input'));return true;""" % json.dumps(value))
+        edit_tex(r"$$\frac{1}{$$")
+        yield from wait(lambda: js("return !!document.querySelector('.pending mfrac')"))
+        assert js("return document.querySelector('.math-state').textContent.includes('上次结果')")
+        assert js(r"""const t=document.querySelector('textarea');
+            for (let i=0;i<40;i++) {
+              t.value='$$\\sqrt{x_{'+i+'}}$$';
+              t.dispatchEvent(new InputEvent('input'));
+            }
+            return true;""")
+        yield from wait(lambda: js(r"""return !!document.querySelector('.math-result msqrt')
+            && document.querySelector('.math-result annotation').textContent.includes('39')"""))
+        assert f.txt_md.GetValue().endswith(r"$$\sqrt{x_{39}}$$")
+        assert js("""window.showLiveMath(%d,3,1,"","旧错误");
+            return !document.querySelector(".live-math.pending") &&
+                document.querySelector('textarea')===document.activeElement;""" % version)
+        edit_tex(eq)
+        yield from wait(lambda: js("return !!document.querySelector('.math-result mfrac')"))
+        assert f._math_session is worker and worker.process is proc
+        assert (card.generation,f._version)==(generation,version)
+        assert f.txt_md.GetValue()==linked
+        print('PASS live fraction, invalid input, 40 updates, newest result, one process', flush=True)
+
+        js("""document.querySelector("textarea").dispatchEvent(
+            new KeyboardEvent("keydown",{ctrlKey:true,key:"Enter"}));return true""")
+        yield from wait(ready)
+        assert js("return !!document.querySelector('.mdw-3 mfrac')")
+        yield from wait(lambda: proc.poll() is not None and not worker.thread.is_alive())
+        assert f._math_session is None
+        for undo in ['t.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"}))',
+                     'document.querySelector(".edit-actions button").click()']:
+            open_formula()
+            js("""const t=document.querySelector("textarea");
+                t.value='$$x=0$$';t.dispatchEvent(new Event("input"));return true""")
+            yield from wait(lambda: "$$x=0$$" in f.txt_md.GetValue())
+            js('const t=document.querySelector("textarea");'+undo+';return true')
+            yield from wait(ready)
+            assert f.txt_md.GetValue()==linked
+        open_formula()
+        js(r"""const t=document.querySelector('textarea');
+            t.value+='\n\n'+'\\ref{fig:missing}';
+            document.querySelector('.edit-actions button:last-child').click();return true""")
+        yield from wait(lambda: "找不到引用" in card.status.Label)
+        yield from wait(lambda: js("return !document.querySelector('textarea').readOnly"))
+        js('document.querySelector(".edit-actions button").click();return true')
+        yield from wait(ready)
+        assert f.txt_md.GetValue()==linked
+        print("PASS continuous equation typing, pause, blur, Ctrl+Enter, Esc, cancel and error recovery",flush=True)
+        f.txt_md.SetValue(linked.replace("中文修订🔥","从左侧更新"))
+        yield from wait(ready)
+        yield from wait(lambda: js('return document.querySelector("main").textContent.includes("从左侧更新")'))
+        # A burst of typing must coalesce into one render and show the newest revision.
+        f.layout = list(PRESETS.values())[2]
+        calls = []
+        original_render = f._run_pandoc_html
+        def counted(*args):
+            calls.append(time.perf_counter())
+            return original_render(*args)
+        f._run_pandoc_html = counted
+        article = "# 第2章 试验\n\n" + ("正文核对。" * 24 + "\n\n$$x=y$$\n\n") * 140
+        f.txt_md.SetValue(article)
+        delays = []
+        for i in range(24):
+            t0 = time.perf_counter()
+            f.txt_md.AppendText(str(i))
+            yield 25
+            delays.append(time.perf_counter()-t0)
+        yield from wait(ready)
+        yield from wait(lambda: js('return document.querySelector("main").textContent.includes("212223")'))
+        assert len(calls) == 1, len(calls)
+        assert js('return document.querySelector("main").textContent.includes("(2-140)")')
+        print("PASS burst editing", len(article), "chars", len(calls), "renders, max 25 ms timer interval",
+              round(max(delays)*1000), "ms", flush=True)
+        f._run_pandoc_html = original_render
+        f.txt_md.SetValue(linked)
+        card.btn_link._emit()
+        yield from wait(lambda: '第' in card.note.Label)
+        print('PASS linked editor Chinese text, emoji, table, math, reverse sync and pagination',flush=True)
+        from test_thesis import RADAR
+        f.layout = list(PRESETS.values())[1]
+        f.txt_md.SetValue(RADAR)
+        card.btn_link._emit()
+        yield from wait(ready)
+        assert js("""const cells=[...document.querySelectorAll("main.editing table:not(.md2word-equation) :is(th,td)")];
+            return cells.length===40 && cells.every(c=>getComputedStyle(c).textAlign==="center"
+              && getComputedStyle(c).verticalAlign==="middle");""")
+        js("""document.querySelector(".mdw-2 math").dispatchEvent(new MouseEvent("dblclick",{bubbles:true}));
+            return true""")
+        yield from wait(lambda: f.txt_md._formula_line == 4)
+        assert js("""return document.querySelector(".formula-title").textContent.includes("(3.1)")
+            && document.querySelector(".source-lines").childElementCount===1""")
+        js(r"""const t=document.querySelector("textarea");
+            t.value="$$\nx_1=1\n$$";t.setSelectionRange(8,8);
+            t.dispatchEvent(new Event("input"));return true""")
+        yield from wait(lambda: f.txt_md._formula_line == 5)
+        yield from wait(lambda: js('return document.querySelector(".source-lines .current")?.innerText==="6"'))
+        assert f.txt_md.MarkerGet(5) & 2
+        js("""const t=document.querySelector("textarea");t.setRangeText("+1",8,8,"end");
+            t.dispatchEvent(new Event("input"));return true""")
+        yield from wait(lambda: "x_1=1+1" in f.txt_md.GetValue())
+        assert f.txt_md.MarkerGet(5) & 2
+        js("""const t=document.querySelector("textarea");t.setSelectionRange(0,0);
+            t.dispatchEvent(new Event("keyup"));return true""")
+        yield from wait(lambda: f.txt_md._formula_line == 4)
+        js('document.querySelector(".edit-actions button").click();return true')
+        yield from wait(ready)
+        assert f.txt_md.GetValue() == RADAR and f.txt_md._formula_line is None
+        from test_thesis import DOPPLER
+        from zipfile import ZipFile
+        f.txt_md.SetValue(DOPPLER)
+        yield from wait(ready)
+        generation, version = card.generation, f._version
+        def open_number(i):
+            return js("""const n=document.querySelectorAll("td.editable-number")[%d];
+                n.dispatchEvent(new MouseEvent("dblclick",{bubbles:true}));
+                const t=document.querySelector(".number-input");
+                return !document.querySelector("textarea") && document.activeElement===t && t.value;""" % i)
+        def submit_number(value, key="Enter"):
+            js("""const t=document.querySelector(".number-input");t.value=%s;
+                t.dispatchEvent(new KeyboardEvent("keydown",{key:%s}));return true;""" %
+                (json.dumps(value), json.dumps(key)))
+        def number_list():
+            return js('return Array.from(document.querySelectorAll("td.editable-number"),n=>n.textContent.trim())')
+        assert open_number(1) == "2.2"
+        submit_number("1")
+        yield from wait(lambda: js('return !!document.querySelector(".number-hint.invalid")'))
+        assert not f._number_overrides
+        submit_number("2.5")
+        yield from wait(lambda: js('return !document.querySelector(".number-input")'))
+        assert number_list() == ["(2.4)", "(2.5)", "(2.6)", "(3.1)"]
+        assert js('return document.querySelector(".mdw-1").innerText.includes("由式 (2.5) 得到径向速度。原始记录 (2.2)")')
+        assert open_number(2) == "2.6"
+        submit_number("8.8", "Escape")
+        assert number_list()[2] == "(2.6)"
+        assert (card.generation, f._version) == (generation, version)
+        assert f.txt_md.GetValue() == DOPPLER
+        js("""document.querySelector(".mdw-3 math").dispatchEvent(new MouseEvent("dblclick",{bubbles:true}));
+            return true""")
+        assert js(r"""const t=document.querySelector("textarea");return !t.value.includes("\\tag")
+            && t.value.includes("\\label") && document.querySelector(".formula-title").innerText.includes("(2.5)")""")
+        js('document.querySelector(".edit-actions button:last-child").click();return true')
+        yield from wait(ready)
+        assert number_list() == ["(2.4)", "(2.5)", "(2.6)", "(3.1)"]
+        assert open_number(0) == "2.4"
+        js("""document.querySelector(".number-input").value="7.3";
+            document.body.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true}));return true""")
+        yield from wait(lambda: js('return !document.querySelector(".number-input")'))
+        assert number_list() == ["(7.3)", "(7.4)", "(7.5)", "(3.1)"]
+        assert f.txt_md.GetValue() == DOPPLER
+        f.btn_md_convert._emit()
+        yield from wait(lambda:not f.busy)
+        html,plain = copies[-1]
+        assert html.count("(7.4)") == 2 and "(7.3)" in plain and "(7.5)" in plain
+        assert "mdw-number" not in html and r"\tag" not in html
+        assert f.txt_md.GetValue() == DOPPLER
+        card.btn_export._emit()
+        yield from wait(lambda:not f.busy)
+        with ZipFile(dst) as z:
+            xml = z.read("word/document.xml").decode()
+            assert xml.count("(7.4)") == 2 and "(7.3)" in xml and "(7.5)" in xml
+            assert "mdw-number" not in xml and r"\tag" not in xml
+        assert f._number_overrides and not f._common_pandoc_opts(from_input=False).equations.overrides
+        f.on_md_clear(None)
+        assert not f._number_overrides
+        print("PASS independent number editing, continuous sequence, no reload, unchanged source, CF_HTML and DOCX",flush=True)
+        f.layout = DEFAULT
+        print("PASS table centering, numbering controls, source line tracking and cancel",flush=True)
+        f.btn_batch._emit()
+        f.chk_to_source.SetValue(False)
+        f.chk_keep_struct.SetValue(False)
+        f.chk_overwrite.SetValue(True)
+        f.txt_outdir.SetValue(temp.name)
+        for folder in ("A", "B"):
+            src = Path(temp.name)/folder/"report.md"
+            src.parent.mkdir()
+            src.write_text("# 数据\n\n![试验图](plot.png)", encoding="utf8")
+            if folder == "A":
+                (src.parent/"plot.png").write_bytes((Path(__file__).parent/"logo/logo.png").read_bytes())
+            f._add_entry(str(src), folder)
+        f.btn_convert._emit()
+        yield from wait(lambda: not f.busy and not f._preview_running)
+        assert f._failed_jobs == [str(src)] and f.btn_retry.IsEnabled(), f.log_ctrl.GetValue()
+        first = Path(f.last_outputs[0])
+        stamp = first.stat().st_mtime_ns
+        (src.parent/"plot.png").write_bytes((Path(__file__).parent/"logo/logo.png").read_bytes())
+        f.btn_retry._emit()
+        yield from wait(lambda: not f.busy and not f._preview_running)
+        assert [Path(p).name for p in f.last_outputs] == ["report.docx", "report (2).docx"], f.log_ctrl.GetValue()
+        assert not f._failed_jobs and first.stat().st_mtime_ns == stamp
+        yield from wait(lambda: '第' in card.note.Label)
+        assert js('return document.querySelector("main img")?.naturalWidth > 0')
+        print("PASS duplicate output, missing image, retry, original unchanged, DOCX preview", flush=True)
     gen=checks()
     failed=[True]
     def step():
@@ -314,7 +595,7 @@ def run():
             return
         f.Destroy()
     wx.CallAfter(step)
-    wx.CallLater(65000,app.ExitMainLoop)
+    wx.CallLater(90000,app.ExitMainLoop)
     app.MainLoop()
     wx.TheClipboard = system_clipboard
     temp.cleanup()

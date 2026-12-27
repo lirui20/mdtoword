@@ -44,8 +44,11 @@ import wx.dataview
 import wx.html
 import wx.html2
 import wx.stc as stc
+from conversion_io import assign_destinations, checked_result, convert_job, embed_images, merged_source, safe_extra
 
 from markdown_editor import MarkdownEditor
+from thesis import DEFAULT, Options, EquationPlan, prepare
+from workspace_tools import WorkspaceTools
 
 from preview import clipboard_html, preview_page, word_clipboard_layout
 from offline_webview import prepare as prepare_webview
@@ -54,7 +57,7 @@ from word_layout import apply_layout
 # --------------------------------------------------------------------------- #
 # 常量
 # --------------------------------------------------------------------------- #
-APP_TITLE = "Markdown → Word 批量转换器"
+APP_TITLE = "Markdown → Word 批量转换器  v1.1.4"
 MD_EXTS = (".md", ".markdown", ".mdown", ".mkd", ".mkdn", ".mdwn", ".mdtxt", ".mdtext")
 
 
@@ -668,11 +671,19 @@ local function split_display_math(el)
     pending = {}
   end
 
-  for _, inline in ipairs(el.content) do
-    if inline.t == "Math" and inline.mathtype == "DisplayMath" then
+  local skip = 0
+  for i, inline in ipairs(el.content) do
+    if i == skip then
+      -- The adjacent empty span carries the number outside the math.
+    elseif inline.t == "Math" and inline.mathtype == "DisplayMath" then
       flush_pending()
       found = true
       local tag = inline.text:match("\\tag%s*{([^}]*)}")
+      local marker = el.content[i+1]
+      if marker and marker.t == "Span" and #marker.content == 0 and marker.attributes["mdw-number"] then
+        tag = marker.attributes["mdw-number"]
+        skip = i+1
+      end
       if tag then
         table.insert(blocks, build_numbered(inline, tag))
       else
@@ -709,7 +720,7 @@ function CodeBlock(el)
 
   local text = normalize_math_text(el.text):gsub("^%s+", ""):gsub("%s+$", "")
   local math = pandoc.Math("DisplayMath", text)
-  local tag = text:match("\\tag%s*{([^}]*)}")
+  local tag = el.attributes["mdw-number"] or text:match("\\tag%s*{([^}]*)}")
   if tag then
     return build_numbered(math, tag)
   end
@@ -841,23 +852,37 @@ def _normalize_ai_markdown(text):
     return "\n".join(lines)
 
 
-def _run_markdown_conversion(cmd, timeout=None):
+def _run_markdown_conversion(cmd, timeout=120, settings=None, equations=None):
     """粘贴、复制和批量导出共用输入处理；仅在确有修正时用 stdin 传入副本。"""
+    cmd = [str(x) for x in cmd]
     fmt = cmd[cmd.index("-f") + 1] if "-f" in cmd else "markdown"
     source = None
+    if not any(x.startswith("--resource-path") for x in cmd):
+        paths = [str(Path(cmd[1]).resolve().parent)]
+        if settings and settings.resource:
+            paths.append(settings.resource)
+        cmd = [*cmd, "--resource-path=" + os.pathsep.join(paths)]
     if re.match(r"^markdown(?:[+-]|$)", fmt):
         raw = Path(cmd[1]).read_bytes()
-        if b"*" in raw or "•".encode() in raw or "●".encode() in raw:
+        if settings or b"*" in raw or "•".encode() in raw or "●".encode() in raw:
             text = raw.decode("utf-8-sig").replace("\r\n", "\n")
-            cleaned = _normalize_ai_markdown(text)
+            cleaned = _normalize_ai_markdown(text) if any(x in text for x in ("*", "•", "●")) else text
+            if settings:
+                cleaned, problems = prepare(cleaned, settings, docx="-o" in cmd, equations=equations)
+                blocking = [p for p in problems if "找不到引用" in p or "标签" in p]
+                if blocking:
+                    raise ValueError("\n".join(blocking[:10]) + "\n请检查引用后重试。")
             if cleaned != text:
                 source = cleaned
                 cmd = [cmd[0], "-", *cmd[2:]]
                 if "-f" not in cmd:
                     cmd += ["-f", "markdown"]
-    return subprocess.run(cmd, input=source, capture_output=True, text=True, timeout=timeout,
-                          encoding="utf-8", errors="replace",
-                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    try:
+        return subprocess.run(cmd, input=source, capture_output=True, text=True, timeout=timeout,
+                              encoding="utf-8", errors="replace",
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"转换超过 {timeout} 秒，已停止。请检查外部图片或过滤器。") from exc
 
 
 # --------------------------------------------------------------------------- #
@@ -975,13 +1000,13 @@ def _normalize_equation_tables_html(html_doc):
     return table_re.sub(fix_table, html_doc)
 
 
-def _normalize_equation_tables_docx(path, preview_styles=False):
+def _normalize_equation_tables_docx(path, preview_styles=False, settings=None):
     """直接导出和批量转换共用默认排版，指定模板时只处理编号公式。"""
     with zipfile.ZipFile(path, "r") as zin:
         infos = zin.infolist()
         files = {info.filename: zin.read(info.filename) for info in infos}
 
-    changed = apply_layout(files, preview_styles)
+    changed = apply_layout(files, preview_styles, settings)
     if not changed and not preview_styles:
         return 0
 
@@ -1021,11 +1046,13 @@ def _export_docx(dst, *, source=None, markdown=None, pandoc=None, opts=(), rende
             src = Path(temp) / "input.md"
             src.write_text(markdown, encoding="utf-8")
             cmd = [pandoc, str(src), "-o", str(output), "--standalone", *opts]
-            proc = _run_markdown_conversion(cmd)
-            if proc.returncode or not output.is_file():
-                raise RuntimeError(proc.stderr.strip() or "未生成 Word 文件，请检查转换参数。")
+            cfg = getattr(opts, "layout", None)
+            proc = _run_markdown_conversion(cmd, settings=cfg, equations=getattr(opts, "equations", None))
+            checked_result(proc)
+            if not output.is_file():
+                raise RuntimeError("未生成 Word 文件，请检查转换参数。")
             custom = any(arg.split("=", 1)[0] == "--reference-doc" for arg in opts)
-            _normalize_equation_tables_docx(str(output), preview_styles=not custom)
+            _normalize_equation_tables_docx(str(output), preview_styles=not custom, settings=cfg)
         os.replace(output, dst)
         if not source and render:
             return render(str(src))
@@ -1079,7 +1106,11 @@ class PreviewCard(Card):
         self.files.Hide()
         bar.Add(self.files, 1, wx.ALIGN_CENTER_VERTICAL)
         # 批量预览显示文件选择器时，左右标题和内容区仍保持对齐。
-        self.header_height = max(self.title.GetBestSize().height, self.files.GetBestSize().height)
+        self.btn_link = FlatButton(self, "双向编辑", size=(-1, 28))
+        self.btn_link.SetToolTip("开启连续预览，双击右侧内容编辑；退出后恢复 A4 分页")
+        bar.Add(self.btn_link, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 8)
+        self.header_height = max(self.title.GetBestSize().height, self.files.GetBestSize().height,
+                                 self.btn_link.GetBestSize().height)
         bar.SetMinSize((-1, self.header_height))
         layout.Add(bar, 0, wx.EXPAND | wx.ALL, T.PAD)
         self.separator(layout)
@@ -1105,6 +1136,7 @@ class PreviewCard(Card):
             except (RuntimeError, wx.wxAssertionError):
                 pass
         self.basic = self.view is None
+        self.btn_link.Enable(not self.basic)
         if self.basic:
             self.view = wx.html.HtmlWindow(self.book, style=wx.html.HW_SCROLLBAR_AUTO)
             self.view.SetStandardFonts(11)
@@ -1178,7 +1210,9 @@ class PreviewCard(Card):
         if not isinstance(msg, dict):
             return
         kind = msg.get("type")
-        if kind == "pages" and self.book.GetSelection() == 0:
+        if kind in ("edit", "edit-ready", "math-preview", "edit-line", "edit-number"):
+            self.on_edit_message(msg)
+        elif kind == "pages" and self.book.GetSelection() == 0:
             index, count = msg["page"], msg["count"]
             self._page_label = "第 %d / %d 页" % (index, count)
             self.note.SetLabel(self._page_label)
@@ -1291,7 +1325,7 @@ class PreviewCard(Card):
         self.display(preview_page(None, self.basic), "")
 
 
-class MainFrame(wx.Frame):
+class MainFrame(WorkspaceTools, wx.Frame):
     def __init__(self):
         super().__init__(None, title=APP_TITLE, size=(1280, 820))
         self.pandoc = find_pandoc()
@@ -1309,6 +1343,7 @@ class MainFrame(wx.Frame):
         self._word_lock = threading.Lock()
         self._word_timer = wx.Timer(self)
         self.Bind(wx.EVT_TIMER, self._word_tick, self._word_timer)
+        self.init_tools()
         self._copy_serial = 0
         self._export_dir = ""
 
@@ -1350,12 +1385,12 @@ class MainFrame(wx.Frame):
         # 工具栏横跨两栏，中间留给浮动提示，切换页面不影响卡片位置。
         root = wx.BoxSizer(wx.VERTICAL)
         tabs = wx.BoxSizer(wx.HORIZONTAL)
-        brand = wx.StaticText(panel, label="Markdown 转 Word", style=wx.ST_ELLIPSIZE_END)
-        brand.SetFont(ui_font(12, bold=True))
-        brand.SetForegroundColour(T.TEXT)
-        brand.SetMinSize((1, -1))
-        tabs.Add(brand, 1, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 4)
-        tabs.AddStretchSpacer(2)
+        self.btn_layout = FlatButton(panel, "排版设置")
+        self.btn_layout.SetToolTip(self.layout.preset)
+        self.btn_check = FlatButton(panel, "公式检查")
+        tabs.Add(self.btn_layout, 0, wx.RIGHT, 8)
+        tabs.Add(self.btn_check)
+        tabs.AddStretchSpacer()
         self.btn_preview = FlatButton(panel, "格式预览", kind="primary", segment="left")
         self.btn_batch = FlatButton(panel, "批量转换与设置", segment="right")
         tabs.Add(self.btn_preview)
@@ -1371,6 +1406,8 @@ class MainFrame(wx.Frame):
         self.input_title = left_card.heading("Markdown 输入")
         input_bar.Add(_page_icon(left_card), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
         input_bar.Add(self.input_title, 1, wx.ALIGN_CENTER_VERTICAL)
+        self.btn_insert = FlatButton(left_card, "插入 ▾", size=(-1, 28))
+        input_bar.Add(self.btn_insert, 0, wx.ALIGN_CENTER_VERTICAL)
         lc.Add(input_bar, 0, wx.EXPAND | wx.ALL, T.PAD)
         left_card.separator(lc)
         self.txt_md = MarkdownEditor(left_card, ui_font(11), mono_font(10))
@@ -1523,11 +1560,16 @@ class MainFrame(wx.Frame):
 
         actions = wx.BoxSizer(wx.HORIZONTAL)
         self.btn_convert = FlatButton(run_card, "开始转换", kind="primary", size=(112, 32))
+        self.btn_retry = FlatButton(run_card, "重试失败")
+        self.btn_retry.Disable()
+        self._failed_jobs = []
+        self.btn_retry.Bind(wx.EVT_BUTTON, lambda _: self.on_convert(None, retry=True))
         self.btn_copy = FlatButton(run_card, "复制内容", size=(96, 32))
         self.btn_open = FlatButton(run_card, "打开输出目录", size=(116, 32))
         self.btn_copy.Enable(False)
         self.btn_open.Enable(False)
         actions.Add(self.btn_convert, 0, wx.RIGHT, 10)
+        actions.Add(self.btn_retry, 0, wx.RIGHT, 8)
         actions.Add(self.btn_copy, 0, wx.RIGHT, 10)
         actions.Add(self.btn_open, 0, wx.RIGHT, 18)
         self.gauge = ProgressBar(run_card, size=(-1, 6))
@@ -1565,11 +1607,17 @@ class MainFrame(wx.Frame):
         self.preview.btn_export.Bind(wx.EVT_BUTTON, self.on_export_word)
         self.preview.btn_word.Bind(wx.EVT_BUTTON, self.on_word_preview)
         self.preview.on_copy = self._copy_selection
+        self.btn_layout.Bind(wx.EVT_BUTTON, self.on_layout)
+        self.btn_check.Bind(wx.EVT_BUTTON, self.on_inspect)
+        self.btn_insert.Bind(wx.EVT_BUTTON, self.on_insert)
+        self.preview.btn_link.Bind(wx.EVT_BUTTON, self.on_link)
+        self.preview.on_edit_message = self.on_edit_message
         for field in (self.txt_ref, self.txt_from, self.txt_extra):
             field.Bind(wx.EVT_TEXT, self._settings_changed)
         for field in (self.chk_math, self.chk_toc):
             field.Bind(wx.EVT_CHECKBOX, self._settings_changed)
-        self.txt_md.Bind(stc.EVT_STC_CHANGE, self._input_changed)
+        # STC_CHANGE 也会在延迟着色时发出，若据此重绘会中断右侧编辑。
+        self.txt_md.Bind(stc.EVT_STC_MODIFIED, self._input_changed)
         self.btn_add_files.Bind(wx.EVT_BUTTON, self.on_add_files)
         self.btn_add_dir.Bind(wx.EVT_BUTTON, self.on_add_dir)
         self.btn_remove.Bind(wx.EVT_BUTTON, self.on_remove)
@@ -1606,6 +1654,16 @@ class MainFrame(wx.Frame):
 
     def _input_changed(self, evt):
         evt.Skip()
+        if self._patching or not (evt.GetModificationType() &
+                                 (stc.STC_MOD_INSERTTEXT | stc.STC_MOD_DELETETEXT)):
+            return
+        if self.txt_md.IsEmpty():
+            self._number_overrides.clear()
+        if self._linked:
+            self._update_export_button()
+            self.queue_refresh()
+            return
+        self._stop_refresh()
         self._discard_word_preview()
         if not self.busy and (self.preview.files.GetCount() or self._batch_copy_text is not None):
             self._batch_copy_text = None
@@ -1639,9 +1697,9 @@ class MainFrame(wx.Frame):
         # 快速切换时只保留最后一次请求，同时最多运行一个预览进程。
         self._preview_running = True
         threading.Thread(target=self._read_preview,
-                         args=(self._preview_request, self.preview.basic), daemon=True).start()
+                         args=(self._preview_request, self.preview.basic, self.layout), daemon=True).start()
 
-    def _read_preview(self, request, basic):
+    def _read_preview(self, request, basic, settings):
         try:
             proc = subprocess.run(
                 [self.pandoc, request[0], "-f", "docx", "-t", "html", "--mathml"],
@@ -1649,7 +1707,7 @@ class MainFrame(wx.Frame):
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=45)
             if proc.returncode:
                 raise RuntimeError(proc.stderr.strip() or "无法读取文档")
-            page = preview_page(proc.stdout, basic)
+            page = preview_page(embed_images(proc.stdout, request[0]), basic, settings)
             wx.CallAfter(self._file_preview_done, request, page, None)
         except Exception as ex:
             wx.CallAfter(self._file_preview_done, request, "", str(ex))
@@ -1723,8 +1781,15 @@ class MainFrame(wx.Frame):
     def _set_busy(self, busy):
         self.busy = busy
         if busy:
+            if self._linked:
+                self.preview.reset()
+                self._preview_input = None
+            self.set_linked(False)
+        self.preview.btn_link.Enable(not busy and not self.preview.basic)
+        self.btn_retry.Enable(not busy and bool(self._failed_jobs))
+        if busy:
             self.notice.dismiss()
-        for w in (self.btn_add_files, self.btn_add_dir, self.btn_remove,
+        for w in (self.btn_layout, self.btn_check, self.btn_insert, self.btn_add_files, self.btn_add_dir, self.btn_remove,
                   self.btn_clear, self.btn_convert, self.btn_md_convert,
                   self.btn_md_clear, self.btn_md_paste):
             w.Enable(not busy)
@@ -1778,10 +1843,14 @@ class MainFrame(wx.Frame):
         idx = self.list.GetSelectedRow()
         if idx == wx.NOT_FOUND or idx < 0 or idx >= len(self.entries):
             return
+        self.btn_retry.Disable()
+        self._failed_jobs = []
         self.list.DeleteItem(idx)
         del self.entries[idx]
 
     def on_clear(self, _evt):
+        self.btn_retry.Disable()
+        self._failed_jobs = []
         if self.preview.files.GetCount():
             self._preview_request = None
             self._discard_word_preview()
@@ -1846,9 +1915,10 @@ class MainFrame(wx.Frame):
         self._start_rich_copy(sources)
 
     # ------------------------------------------------- 生成“可粘贴”富文本 --
-    def _common_pandoc_opts(self):
+    def _common_pandoc_opts(self, *, from_input=True, linked=False):
         """粘贴预览和直接导出共用的 Pandoc 选项（在界面线程里取值）。"""
-        opts = []
+        opts = Options(self.layout)
+        opts.equations = EquationPlan(self._number_overrides if from_input else None, linked)
         from_fmt = self._resolve_from_format()
         if from_fmt:
             opts += ["-f", from_fmt]
@@ -1857,21 +1927,29 @@ class MainFrame(wx.Frame):
         opts += ["--lua-filter", self._ensure_layout_filter()]
         extra = self.txt_extra.GetValue().strip()
         if extra:
-            opts += self._split_args(extra)
+            opts += safe_extra(self._split_args(extra))
         return opts
 
     def _run_pandoc_html(self, src, opts):
         """把单个 md 源文件转成带 MathML 的完整 HTML（在后台线程调用）。"""
         cmd = [self.pandoc, src, "-t", "html", "--standalone", "--mathml", "--wrap=none"] + opts
-        proc = _run_markdown_conversion(cmd)
-        if proc.returncode != 0:
-            err = (proc.stderr or proc.stdout or "").strip()
-            raise RuntimeError(err or ("pandoc 返回 %d" % proc.returncode))
-        return _normalize_equation_tables_html(proc.stdout)
+        cfg = getattr(opts, "layout", DEFAULT)
+        proc = _run_markdown_conversion(cmd, settings=cfg, equations=getattr(opts, "equations", None))
+        warning = checked_result(proc)
+        if warning:
+            self.log(warning, T.SKIP)
+        folder = next((a.split("=", 1)[1] for a in opts if a.startswith("--resource-path=")), None)
+        return embed_images(_normalize_equation_tables_html(proc.stdout), src, folder or cfg.resource)
 
     def _start_rich_copy(self, sources, cleanup_dir=None, button=None):
         self._cancel_word_task()
-        opts = self._common_pandoc_opts()
+        try:
+            opts = self._common_pandoc_opts(from_input=button is self.btn_md_convert)
+        except (ValueError, OSError) as exc:
+            if cleanup_dir:
+                shutil.rmtree(cleanup_dir, ignore_errors=True)
+            self.notice.notify(str(exc), ok=False)
+            return
         self._copy_input = self.txt_md.GetValue() if button is self.btn_md_convert else None
         self._copy_button = button
         self._copy_label = button.GetLabel() if button is not None else None
@@ -1886,11 +1964,11 @@ class MainFrame(wx.Frame):
         try:
             # 批量复制得到的合并预览没有对应的单个 DOCX，保留该次输入快照。
             batch_text = None if cleanup_dir else "\n\n".join(
-                Path(src).read_text(encoding="utf-8-sig") for src in sources)
+                merged_source(src) for src in sources)
             for src in sources:
                 docs.append(self._run_pandoc_html(src, opts))
             merged = _merge_html_docs(docs)
-            rich = clipboard_html(merged)
+            rich = clipboard_html(merged, opts.layout)
             plain = _html_to_text(rich)
         except Exception as ex:
             wx.CallAfter(self._copy_done, None, str(ex))
@@ -1899,7 +1977,7 @@ class MainFrame(wx.Frame):
             if cleanup_dir:
                 shutil.rmtree(cleanup_dir, ignore_errors=True)
         try:
-            page = preview_page(merged, basic)
+            page = preview_page(merged, basic, opts.layout)
         except Exception as ex:
             self.log("预览失败：%s" % ex, T.ERR)
             page = None
@@ -2037,10 +2115,17 @@ class MainFrame(wx.Frame):
                           wx.OK | wx.ICON_INFORMATION)
             return
 
-        tmpdir = tempfile.mkdtemp(prefix="md2word_")
-        md_path = os.path.join(tmpdir, "input.md")
-        with open(md_path, "w", encoding="utf-8") as f:
-            f.write(md)
+        tmpdir = None
+        try:
+            tmpdir = tempfile.mkdtemp(prefix="md2word_")
+            md_path = os.path.join(tmpdir, "input.md")
+            Path(md_path).write_text(md, encoding="utf-8")
+        except OSError as ex:
+            if tmpdir:
+                shutil.rmtree(tmpdir, ignore_errors=True)
+            self.log(str(ex), T.ERR)
+            self.notice.notify("无法写入临时目录，请检查磁盘空间和权限", ok=False)
+            return
         self._start_rich_copy([md_path], cleanup_dir=tmpdir, button=self.btn_md_convert)
 
     def _update_export_button(self):
@@ -2062,6 +2147,11 @@ class MainFrame(wx.Frame):
 
     def _settings_changed(self, event):
         event.Skip()
+        if self._linked:
+            self.queue_refresh()
+        elif self.preview.files.GetSelection() == wx.NOT_FOUND:
+            self._stop_refresh()
+            self._preview_input = None
         if (self._word_cache or self._word_task) and self.preview.files.GetSelection() == wx.NOT_FOUND:
             self._discard_word_preview()
             self.preview.status.SetLabel("排版设置已修改，请重新核对分页")
@@ -2079,7 +2169,7 @@ class MainFrame(wx.Frame):
                 raise ValueError("请先输入 Markdown 内容。")
             if not self.pandoc:
                 raise ValueError("未找到 Pandoc，无法生成文档。")
-            opts = self._common_pandoc_opts()
+            opts = self._common_pandoc_opts(from_input=from_input)
             ref = self.txt_ref.GetValue().strip()
             if ref:
                 opts += ["--reference-doc", ref]
@@ -2087,7 +2177,8 @@ class MainFrame(wx.Frame):
         if source or ref:
             info = Path(source or ref).stat()
             stamp = (info.st_size, info.st_mtime_ns)
-        key = (self.preview.generation, source, markdown, tuple(opts), stamp)
+        key = (self.preview.generation, source, markdown, tuple(opts), stamp, self.layout,
+               tuple(sorted(self._number_overrides.items())) if from_input else ())
         return key, source, markdown, opts, from_input
 
     def on_word_preview(self, _evt):
@@ -2218,7 +2309,7 @@ class MainFrame(wx.Frame):
         def render(src):
             # 复用原始 Markdown，避免回读 DOCX 时给列表续段添加额外的项目符号。
             try:
-                return preview_page(self._run_pandoc_html(src, opts), basic)
+                return preview_page(self._run_pandoc_html(src, opts), basic, opts.layout)
             except Exception as ex:
                 self.log("文档已导出，预览失败：%s" % ex, T.ERR)
                 return ""
@@ -2263,6 +2354,7 @@ class MainFrame(wx.Frame):
             if wx.MessageBox("转换正在进行中，确定要退出吗？", "确认",
                              wx.YES_NO | wx.ICON_QUESTION) != wx.YES:
                 return
+        self._stop_refresh()
         self._discard_word_preview()
         evt.Skip()
 
@@ -2273,7 +2365,7 @@ class MainFrame(wx.Frame):
             return os.path.dirname(self.entries[0]["path"]) if self.entries else ""
         return self.txt_outdir.GetValue().strip()
 
-    def on_convert(self, _evt):
+    def on_convert(self, _evt, retry=False):
         if self.busy:
             return
         if not self.pandoc:
@@ -2301,14 +2393,25 @@ class MainFrame(wx.Frame):
             wx.MessageBox("参考样式文档不存在：\n%s" % ref, "错误", wx.OK | wx.ICON_ERROR)
             return
 
-        jobs = self._build_jobs(to_source, outdir, ref)
+        try:
+            jobs = self._build_jobs(to_source, outdir, ref)
+        except (ValueError, OSError) as exc:
+            self.notice.notify(str(exc), ok=False)
+            return
+        if retry:
+            jobs = [j for j in jobs if j["src"] in self._failed_jobs]
+            if not jobs:
+                return
+        self._failed_jobs = []
         self._preview_request = None
         self._discard_word_preview()
         self._preview_input = None
         self._batch_copy_text = None
         self.preview.reset()
-        self._dst_by_src = {j["src"]: j["dst"] for j in jobs}
-        self.last_outputs = []
+        if not retry:
+            self.last_outputs = []
+            self._dst_by_src.clear()
+        self._dst_by_src.update({j["src"]: j["dst"] for j in jobs})
         self.btn_copy.Enable(False)
 
         self._set_busy(True)
@@ -2317,7 +2420,10 @@ class MainFrame(wx.Frame):
         self.log_ctrl.Clear()
         self.log("开始转换，共 %d 个文件…" % len(jobs), COL_STATUS_OK)
         self.log("输入格式：%s" % (self._resolve_from_format() or "自动识别"), COL_STATUS_OK)
-        threading.Thread(target=self._worker, args=(jobs,), daemon=True).start()
+        for job in jobs:
+            if job.get("renamed"):
+                self.log("同名文件自动改名：" + job["src"] + " → " + job["dst"], T.SKIP)
+        threading.Thread(target=self._worker, args=(jobs, self.last_outputs.copy()), daemon=True).start()
 
     def _ensure_layout_filter(self):
         """预览、复制及导出都去掉分隔线，公式处理由用户选项控制。"""
@@ -2378,10 +2484,11 @@ class MainFrame(wx.Frame):
             cmd += ["--lua-filter", layout_lua]
             if extra:
                 # 粗略按空白切分，支持引号包裹的参数
-                cmd += self._split_args(extra)
+                cmd += safe_extra(self._split_args(extra))
 
             jobs.append({"idx": i, "src": src, "dst": dst, "cmd": cmd,
-                         "overwrite": overwrite})
+                         "overwrite": overwrite, "settings": self.layout})
+        assign_destinations(jobs)
         return jobs
 
     @staticmethod
@@ -2393,64 +2500,35 @@ class MainFrame(wx.Frame):
             # 回退到简单空白切分
             return text.split()
 
-    def _worker(self, jobs):
+    def _worker(self, jobs, previous=()):
         ok = skip = fail = 0
-        outputs = []
-        for job in jobs:
-            idx = job["idx"]
-            dst = job["dst"]
-            src = job["src"]
+        outputs = list(previous)
+        failures = []
+        for step, job in enumerate(jobs, 1):
+            idx, dst, src = job["idx"], job["dst"], job["src"]
             wx.CallAfter(self._set_status, idx, "转换中…", T.TEXT_MUTED)
-
-            # 目标目录
             try:
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
-            except OSError as ex:
-                fail += 1
-                wx.CallAfter(self._set_status, idx, "失败", T.ERR)
-                self.log("✗ 无法创建目录：%s (%s)" % (os.path.dirname(dst), ex), COL_STATUS_ERR)
-                wx.CallAfter(self.gauge.SetValue, self.gauge.GetValue() + 1)
-                continue
-
-            # 覆盖判断
-            if os.path.exists(dst) and not job["overwrite"]:
-                skip += 1
-                wx.CallAfter(self._set_status, idx, "已跳过", T.SKIP)
-                self.log("• 已存在，跳过：%s" % os.path.basename(dst), COL_STATUS_SKIP)
-                wx.CallAfter(self.gauge.SetValue, self.gauge.GetValue() + 1)
-                continue
-
-            try:
-                proc = _run_markdown_conversion(job["cmd"])
+                if os.path.exists(dst) and not job["overwrite"]:
+                    skip += 1
+                    wx.CallAfter(self._set_status, idx, "已跳过", T.SKIP)
+                    self.log("已存在，跳过：" + dst, T.SKIP)
+                    continue
+                warnings = convert_job(job, _run_markdown_conversion, _normalize_equation_tables_docx)
+                if warnings:
+                    self.log(warnings, T.SKIP)
+                ok += 1
+                outputs.append(dst)
+                wx.CallAfter(self._set_status, idx, "有警告" if warnings else "成功",
+                             T.SKIP if warnings else T.OK)
+                self.log("✓ " + os.path.basename(src) + " → " + os.path.basename(dst), T.OK)
             except Exception as ex:
                 fail += 1
+                failures.append(src)
                 wx.CallAfter(self._set_status, idx, "失败", T.ERR)
-                self.log("✗ %s：%s" % (os.path.basename(src), ex), COL_STATUS_ERR)
-                wx.CallAfter(self.gauge.SetValue, self.gauge.GetValue() + 1)
-                continue
-
-            if proc.returncode == 0 and os.path.isfile(dst):
-                try:
-                    custom = any(arg.split("=", 1)[0] == "--reference-doc" for arg in job["cmd"])
-                    _normalize_equation_tables_docx(dst, preview_styles=not custom)
-                except Exception as ex:
-                    fail += 1
-                    wx.CallAfter(self._set_status, idx, "失败", T.ERR)
-                    self.log("✗ %s：公式版式修正失败：%s" %
-                             (os.path.basename(src), ex), COL_STATUS_ERR)
-                else:
-                    ok += 1
-                    outputs.append(dst)
-                    wx.CallAfter(self._set_status, idx, "成功", T.OK)
-                    self.log("✓ %s → %s" %
-                             (os.path.basename(src), os.path.basename(dst)), COL_STATUS_OK)
-            else:
-                fail += 1
-                wx.CallAfter(self._set_status, idx, "失败", T.ERR)
-                err = (proc.stderr or proc.stdout or "").strip()
-                self.log("✗ %s：\n%s" % (os.path.basename(src), err), COL_STATUS_ERR)
-
-            wx.CallAfter(self.gauge.SetValue, self.gauge.GetValue() + 1)
+                self.log(f"✗ {src}：{ex}", T.ERR)
+            finally:
+                wx.CallAfter(self.gauge.SetValue, step)
 
         # 完成
         summary = "转换完成：成功 %d，跳过 %d，失败 %d。" % (ok, skip, fail)
@@ -2459,6 +2537,7 @@ class MainFrame(wx.Frame):
         def _done():
             if not self:
                 return
+            self._failed_jobs = failures
             self._set_busy(False)
             self.btn_open.Enable(True)
             self.last_outputs = outputs
@@ -2468,10 +2547,11 @@ class MainFrame(wx.Frame):
                 self.preview.files.SetSelection(0)
                 self.preview.files.Show()
                 self.preview.Layout()
-                self._show_page(0)
+                if not fail:
+                    self._show_page(0)
                 self._preview_selected_file()
             if fail or skip:
-                wx.MessageBox(summary, "完成", wx.OK | wx.ICON_INFORMATION)
+                self.notice.notify(summary, ok=not fail)
             elif ok:
                 self.notice.notify("转换成功，已生成 %d 份文档" % ok)
         wx.CallAfter(_done)
@@ -2586,6 +2666,31 @@ def _self_test_pandoc():
                 return 4
             if os.path.getsize(dst) < 1000:
                 return 5
+            # 使用打包的 Lua 过滤器验证独立编号、连续序号与交叉引用。
+            from thesis import BASE
+            opts = Options(BASE)
+            opts.extend(cmd[2:])
+            opts.equations = EquationPlan()
+            sample = "# 第2章\n\n" + r"$$a\label{eq:a}$$" + "\n\n$$b$$\n\n" + r"\eqref{eq:a}"
+            prepare(sample, BASE, equations=opts.equations)
+            opts.equations.renumber("2.2", "2.5")
+            _export_docx(dst, markdown=sample, pandoc=pandoc, opts=opts)
+            with zipfile.ZipFile(dst) as z:
+                xml = z.read("word/document.xml")
+                if xml.count(b"(2.4)") != 2 or b"(2.5)" not in xml or b"mdw-number" in xml:
+                    return 8
+            # 同时校验打包的 Pandoc 能用本地 Lua 通道持续输出 MathML。
+            from live_math import start_pandoc
+            with start_pandoc(pandoc) as process:
+                try:
+                    payload = "".join(json.dumps({"kind": "DisplayMath", "tex": tex}) + "\n"
+                                      for tex in (r"\frac{x}{2}", r"\sqrt{x}"))
+                    output, _ = process.communicate(payload, timeout=10)
+                    if "<mfrac>" not in output or "<msqrt>" not in output:
+                        return 7
+                finally:
+                    if process.poll() is None:
+                        process.kill()
     except Exception:
         return 3
     return 0

@@ -1,0 +1,407 @@
+"""论文预设与 Markdown 编号。原文、代码块和显式编号保留在编辑器中。"""
+from dataclasses import asdict, dataclass, replace
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+
+FONTS = ("宋体", "黑体", "楷体", "仿宋", "微软雅黑")
+NUMBERS = ("保留原编号", "全文连续", "按章编号")
+CHAPTERS = ("识别一级标题", "自定义章节号")
+SEPARATORS = ("点号  (3.2)", "短横线  (3-2)")
+TABLES = ("普通网格", "三线表", "无边框")
+ALIGN = ("居中", "左对齐", "右对齐")
+LATIN = ("Times New Roman", "Arial", "Calibri")
+CELL_ALIGN = ALIGN + ("跟随 Markdown",)
+VERTICAL = ("居中", "靠上", "靠下")
+TEXT_STYLES = ("常规", "加粗", "斜体", "加粗斜体")
+INHERIT = "跟随正文"
+
+
+@dataclass(frozen=True)
+class CellFormat:
+    font: str
+    latin: str
+    align: str
+    vertical: str
+    bold: bool
+    italic: bool
+
+
+@dataclass(frozen=True)
+class Layout:
+    preset: str = "默认文档"
+    font: str = "宋体"
+    size: float = 12
+    latin: str = "Times New Roman"
+    heading: str = "黑体"
+    h1: float = 19
+    h2: float = 15.5
+    h3: float = 13.5
+    line: float = 21
+    fixed: bool = False
+    indent: int = 2
+    after: float = 8
+    top: float = 2.54
+    bottom: float = 2.54
+    left: float = 3.175
+    right: float = 3.175
+    gutter: float = 0
+    chapter_break: bool = False
+    table: str = TABLES[0]
+    cell: float = 12
+    cell_font: str = INHERIT
+    cell_latin: str = INHERIT
+    cell_align: str = ALIGN[0]
+    header_align: str = ALIGN[0]
+    cell_vertical: str = VERTICAL[0]
+    cell_style: str = TEXT_STYLES[0]
+    header_style: str = TEXT_STYLES[1]
+    image: int = 100
+    align: str = ALIGN[0]
+    caption: float = 10.5
+    bold: bool = True
+    figures: bool = False
+    caption_chapters: bool = False
+    numbering: str = NUMBERS[0]
+    start: int = 1
+    chapter_mode: str = CHAPTERS[0]
+    chapter: int = 1
+    separator: str = SEPARATORS[0]
+    resource: str = ""
+
+    @property
+    def sizes(self):
+        return self.h1, self.h2, self.h3, 12, 11, 10
+
+    @property
+    def thesis(self):
+        return self.preset != "默认文档"
+
+    @property
+    def gap(self):
+        if "研究生" in self.preset:
+            return ((30, 36), (18, 24), (12, 15))
+        return ((12, 6),) * 3
+
+    def equation_prefix(self, chapter):
+        if self.numbering != NUMBERS[2]:
+            return ""
+        number = self.chapter if self.chapter_mode == CHAPTERS[1] else chapter or 1
+        return str(number) + ("." if self.separator == SEPARATORS[0] else "-")
+
+    def cell_format(self, header):
+        align = self.header_align if header else self.cell_align
+        style = self.header_style if header else self.cell_style
+        return CellFormat(
+            self.font if self.cell_font == INHERIT else self.cell_font,
+            self.latin if self.cell_latin == INHERIT else self.cell_latin,
+            ("center", "left", "right", "")[CELL_ALIGN.index(align)],
+            ("center", "top", "bottom")[VERTICAL.index(self.cell_vertical)],
+            "加粗" in style, "斜体" in style)
+
+    def serial(self):
+        return json.dumps(asdict(self), ensure_ascii=False)
+
+
+DEFAULT = Layout()
+BASE = replace(DEFAULT, h1=16, h2=14, h3=12, after=0, fixed=True,
+               top=2.5, bottom=2.5, left=3, right=3, cell=10.5, line=20,
+               chapter_break=True, figures=True, caption_chapters=True, numbering=NUMBERS[2])
+PRESETS = {p.preset: p for p in (
+    DEFAULT, replace(BASE, preset="通用学位论文 · 三线表", table=TABLES[1]),
+    replace(BASE, preset="南昌航空大学 · 研究生 2025（正文参考）", table=TABLES[1], separator=SEPARATORS[1]),
+    replace(BASE, preset="南昌航空大学 · 继续教育本科 2023（正文参考）",
+            line=22, left=2.5, right=2.5, gutter=1, caption_chapters=False, numbering=NUMBERS[1]),
+)}
+SOURCES = ("", "", "https://yjs.nchu.edu.cn/xzzq1/xszq/content_181758",
+           "https://jxjy.nchu.edu.cn/xljydt/content_150469")
+OPTIONS = dict(font=FONTS, heading=FONTS, latin=LATIN,
+               cell_font=(INHERIT, *FONTS), cell_latin=(INHERIT, *LATIN),
+               header_align=CELL_ALIGN, cell_align=CELL_ALIGN, cell_vertical=VERTICAL,
+               header_style=TEXT_STYLES, cell_style=TEXT_STYLES,
+               table=TABLES, align=ALIGN, numbering=NUMBERS, chapter_mode=CHAPTERS, separator=SEPARATORS)
+LIMITS = dict(size=(8, 26, .5), h1=(10, 36, .5), h2=(10, 32, .5), h3=(9, 26, .5),
+              indent=(0, 6, 1), line=(12, 48, .5), after=(0, 36, .5),
+              top=(1, 6, .05), bottom=(1, 6, .05), left=(1, 6, .05),
+              right=(1, 6, .05), gutter=(0, 2, .1), cell=(8, 18, .5),
+              image=(10, 100, 1), caption=(8, 18, .5), start=(1, 999, 1), chapter=(1, 999, 1))
+
+
+def config_path():
+    return Path(os.getenv("LOCALAPPDATA") or Path.home()) / "md2word" / "layout.json"
+
+
+def load_layout():
+    try:
+        saved = json.loads(config_path().read_text(encoding="utf8"))
+        if isinstance(saved, dict):
+            saved.setdefault("caption_chapters", saved.get("numbering") == NUMBERS[2])
+        if isinstance(saved, dict) and saved.get("numbering") == NUMBERS[2]:
+            saved.setdefault("separator", SEPARATORS[1])  # 已按章排版的文档沿用旧版分隔符
+        value = Layout(**saved)
+        if value.preset not in PRESETS or not isinstance(value.resource, str):
+            return DEFAULT
+        for name, options in OPTIONS.items():
+            if getattr(value, name) not in options:
+                return DEFAULT
+        for name, (lo, hi, step) in LIMITS.items():
+            item = getattr(value, name)
+            if type(item) not in (float, int) or (step == 1 and type(item) is not int) or not lo <= item <= hi:
+                return DEFAULT
+        for name, default in asdict(DEFAULT).items():
+            if isinstance(default, bool) and type(getattr(value, name)) is not bool:
+                return DEFAULT
+        return value
+    except (OSError, ValueError, TypeError):
+        return DEFAULT
+
+
+def save_layout(layout):
+    dst = config_path()
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=dst.parent, delete=False) as f:
+        f.write(layout.serial().encode("utf8"))
+    os.replace(f.name, dst)
+
+
+class Options(list):
+    """在主线程拍下不可变设置，后台任务不读取 UI。"""
+    def __init__(self, layout):
+        super().__init__()
+        self.layout = layout
+
+
+# 切分且保护围栏代码、行内代码和转义定界符。
+TOKEN = re.compile(
+    r"(?P<code>^ {0,3}(?P<fence>\x60{3,}|~{3,})[^\n]*\n.*?^(?P=fence)[ \t]*$|"
+    r"\x60+[^\n\x60]+\x60+|^ {4}[^\n]+$)"
+    r"|(?P<head>^#(?!#)[ \t]+[^\n]+)"
+    r"|(?P<eq>(?<!\\)\$\$.*?(?<!\\)\$\$|\\\[.*?\\\])"
+    r"|(?P<bad>(?<!\\)\$\$|\\\[|\\\])"
+    r"|(?P<fig>^ {0,3}!\[(?P<alt>[^\n\]]*)\]\([^\n]+\)(?:\{[^\n]*\})?[ \t]*$)"
+    r"|(?P<tbl>^ {0,3}(?::|Table:)[ \t]+[^\n]+$)"
+    r"|(?P<ref>\\(?:eq)?ref\{[^{}\n]+\})"
+    r"|(?P<inline>(?<!\\)\$[^$\n]+(?<!\\)\$|\\\(.*?\\\))"
+    r"|(?P<single>(?<!\\)\$(?!\d))", re.M | re.S)
+MATH_FENCE = re.compile(r"^ *(?:\x60{3,}|~{3,})math\s*\n")
+TAG = re.compile(r"\\tag\s*\{([^{}]*)\}")
+LABEL = re.compile(r"\\label\s*\{([^{}]+)\}")
+CAPLABEL = re.compile(r"\{#((?:fig|tbl):[-\w.:]+)\}")
+REF = re.compile(r"\\(eq)?ref\{([^{}]+)\}")
+
+
+def bookmark(text):
+    return "MDW" + hashlib.sha1(text.encode()).hexdigest()[:20]
+
+
+def chapter_number(heading, previous):
+    arabic = re.match(r"(?:第\s*)?(\d+)(?=[章节.、\s]|$)", heading)
+    if arabic:
+        return int(arabic[1])
+    chinese = re.match(r"第\s*([零〇一二三四五六七八九十百两]+)\s*章", heading)
+    if not chinese:
+        return previous + 1
+    result = digit = 0
+    for ch in chinese[1]:
+        if ch in "十百":
+            result += (digit or 1) * (10 if ch == "十" else 100)
+            digit = 0
+        else:
+            digit = "零一二三四五六七八九".index(ch.replace("两", "二").replace("〇", "零"))
+    return result + digit or previous + 1
+
+
+@dataclass
+class NumberSeries:
+    prefix: str
+    start: int
+    count: int = 0
+
+
+class EquationPlan:
+    """只记录当前文档各组的起点，新增或删除公式时按出现顺序重新计数。"""
+    def __init__(self, overrides=None, linked=False):
+        self.overrides = dict(overrides or {})
+        self.linked = linked
+        self.series = {}
+
+    def next_number(self, key, start):
+        group = self.series.get(key)
+        if group is None:
+            group = self.series[key] = NumberSeries(*self.overrides.get(key, (key, start)))
+        group.count += 1
+        return group.prefix + str(group.start + group.count - 1)
+
+    def renumber(self, current, typed):
+        """current 不含括号。返回前后两组起点，供预览局部更新。"""
+        match = re.fullmatch(r"(\d+[.-])?(\d+)", current)
+        if not match:
+            raise ValueError("请双击自动生成的编号")
+        prefix = match[1] or ""
+        key = next((k for k, g in self.series.items() if g.prefix == prefix), None)
+        if key is None:
+            raise ValueError("编号已更新，请重新选择")
+        group = self.series[key]
+        offset = int(match[2]) - group.start
+        if not 0 <= offset < group.count:
+            raise ValueError("编号已更新，请重新选择")
+        typed = typed.strip().translate(str.maketrans("（）．－", "().-"))
+        if typed.startswith("(") and typed.endswith(")"):
+            typed = typed[1:-1].strip()
+        value = re.fullmatch(r"(?:(\d{1,3})[.-])?(\d{1,9})", typed)
+        if not value or (value[1] and not prefix):
+            raise ValueError("请输入序号或章号和序号，如 2.5" if prefix else "请输入连续序号，如 5")
+        new_prefix = prefix
+        if value[1]:
+            chapter = int(value[1])
+            if chapter < 1:
+                raise ValueError("章节号应为 1 到 999")
+            new_prefix = str(chapter) + prefix[-1]
+        if any(k != key and new_prefix in (k, g.prefix) for k, g in self.series.items()):
+            raise ValueError("该章节号已使用，请换一个章节号")
+        start = int(value[2]) - offset
+        if start < 1:
+            raise ValueError(f"这是第 {offset+1} 条公式，序号不能小于 {offset+1}")
+        if start > 999:
+            raise ValueError("反推的起始序号不能超过 999")
+        change = (prefix, group.start, new_prefix, start, group.count)
+        if (new_prefix, start) != (prefix, group.start):
+            self.overrides[key] = (new_prefix, start)
+            group.prefix, group.start = new_prefix, start
+        return change
+
+
+def _numbered_copy(raw, code, number):
+    """只给 Pandoc 的临时输入添加独立属性。公式文本不携带自动编号。"""
+    attr = f'mdw-number="{number}"'
+    if code:
+        return re.sub(r"^( *[\x60~]+)math[ \t]*\n", lambda m: m[1] + "{.math " + attr + "}\n", raw, count=1)
+    return raw[:-2].rstrip() + raw[-2:] + "[]{" + attr + "}"
+
+
+def prepare(text, layout, *, docx=False, equations=None):
+    """两遍处理，先记录所有目标，允许正文前向引用。"""
+    text = text.replace("\r\n", "\n")
+    problems, edits, refs, targets = [], [], [], {}
+    seen, counts = set(), dict(fig=0, tbl=0)
+    next_label = layout.start
+    chapter = 0
+    previous = {}
+    line, cursor = 1, 0
+    auto = layout.numbering != NUMBERS[0]
+    plan = equations if equations is not None else EquationPlan()
+    plan.series.clear()
+    reserved = set()
+    if not auto and r"\tag" in text:
+        for m in TOKEN.finditer(text):
+            if m["eq"] or (m["code"] and MATH_FENCE.match(m[0])):
+                reserved.update(tag.strip() for tag in TAG.findall(m[0]))
+    for m in TOKEN.finditer(text):
+        line += text.count("\n", cursor, m.start())
+        cursor = m.start()
+        raw = m[0]
+        if m["head"]:
+            heading = raw.lstrip("# \t")
+            if heading in ("摘要", "目录", "致谢", "参考文献", "附录", "Abstract"):
+                continue
+            chapter = chapter_number(heading, chapter)
+            if layout.caption_chapters:
+                counts["fig"] = counts["tbl"] = 0
+            continue
+        if m["ref"]:
+            refs.append((m, line))
+            continue
+        if m["code"] and not MATH_FENCE.match(raw):
+            continue
+        if m["bad"] or m["single"]:
+            problems.append(f"第 {line} 行：检查未配对的数学定界符 {raw}")
+            continue
+        if m["inline"] or m["eq"] or m["code"]:
+            content = raw
+            braces = re.sub(r"\\[{}]", "", content)
+            if braces.count("{") != braces.count("}"):
+                problems.append(f"第 {line} 行：公式花括号不配对")
+            if m["inline"]:
+                continue
+            tags = TAG.findall(raw)
+            names = LABEL.findall(raw)
+            if len(tags) > 1 or (tags and not tags[0].strip()):
+                problems.append(f"第 {line} 行：公式编号为空或有多个编号")
+            if not auto and not tags and not names:
+                continue
+            # 手写编号仍可检查。开启自动编号时只覆盖排版结果，保留原文。
+            manual = tags[0].strip() if tags else ""
+            if auto:
+                number = plan.next_number(layout.equation_prefix(chapter), layout.start)
+            else:
+                while not manual and str(next_label) in reserved:
+                    next_label += 1
+                number = manual or str(next_label)
+                next_label += 1
+            checked = manual if auto else number
+            if checked:
+                if checked in seen:
+                    problems.append(f"第 {line} 行：公式编号 ({checked}) 重复")
+                seen.add(checked)
+                digits = re.fullmatch(r"(.*?)(\d{1,12})", checked)
+                if digits:
+                    base, seq = digits[1], int(digits[2])
+                    if base in previous and seq > previous[base] + 1:
+                        problems.append(f"第 {line} 行：编号从 {base}{previous[base]} 跳至 {checked}")
+                    previous[base] = seq
+                    if not auto and not base:
+                        next_label = max(next_label, seq + 1)
+            out = LABEL.sub("", raw)
+            if auto or not manual:
+                out = _numbered_copy(TAG.sub("", out), m["code"], number)
+            value = "(" + number + ")"
+        else:
+            kind = "fig" if m["fig"] else "tbl"
+            names = CAPLABEL.findall(raw)
+            if not layout.figures and not names:
+                continue
+            counts[kind] += 1
+            prefix = f"{chapter or 1}-" if layout.caption_chapters else ""
+            number = prefix + str(counts[kind])
+            title = m["alt"] if kind == "fig" else re.sub(r"^ *(?:Table)?:\s*", "", raw)
+            title = CAPLABEL.sub("", title).strip()
+            label = "图" if kind == "fig" else "表"
+            existing = re.match(label + r"\s*\d+(?:[-.]\d+)*", title)
+            value = existing[0] if existing else label + number
+            caption = title if existing else (value + "  " + title).rstrip()
+            if kind == "fig":
+                out = "![" + caption + CAPLABEL.sub("", raw[raw.index("]"):])
+            else:
+                out = ": " + caption
+        for name in names:
+            if name in targets:
+                problems.append(f"第 {line} 行：标签 {name} 重复")
+            targets[name] = value
+        edits.append((m.start(), m.end(), out))
+    # 修改章号后若又插入同号的新章，原章回到自己的章号，避免重复编号和书签。
+    conflicts = [key for key, group in plan.series.items()
+                 if key != group.prefix and group.prefix in plan.series]
+    if conflicts:
+        for key in conflicts:
+            plan.overrides[key] = (key, plan.series[key].start)
+        return prepare(text, layout, docx=docx, equations=plan)
+    for m, index in refs:
+        key = REF.fullmatch(m[0])[2]
+        if key not in targets:
+            problems.append(f"第 {index} 行：找不到引用 {key}")
+            continue
+        value = targets[key]
+        if docx:
+            value = f"[{value}](#{bookmark(value)})"
+        elif plan.linked and auto and value.startswith("("):
+            value = f"[{value}]{{.mdw-ref}}"
+        edits.append((m.start(), m.end(), value))
+    parts, pos = [], 0
+    for a, b, value in sorted(edits):
+        parts.extend((text[pos:a], value))
+        pos = b
+    parts.append(text[pos:])
+    return "".join(parts), problems

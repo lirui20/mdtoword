@@ -39,6 +39,8 @@ class MarkdownEditor(stc.StyledTextCtrl):
         self.SetCaretForeground("#1055CC")
         self.SetExtraAscent(self.FromDIP(4))
         self.SetExtraDescent(self.FromDIP(4))
+        self._formula_line = None
+        self.MarkerDefine(1, stc.STC_MARK_BACKGROUND, "#1658D7", "#DFECFF")
         self.SetMarginType(0, stc.STC_MARGIN_NUMBER)
         self.SetMarginWidth(1, 0)
         self.SetMarginLeft(self.FromDIP(9))
@@ -48,6 +50,16 @@ class MarkdownEditor(stc.StyledTextCtrl):
         self.SetLexer(stc.STC_LEX_CONTAINER)
         self.Bind(stc.EVT_STC_STYLENEEDED, self._highlight)
         self.Bind(stc.EVT_STC_CHANGE, self._margin)
+
+    def mark_formula_line(self, line=None):
+        if self._formula_line == line and (line is None or self.MarkerGet(line) & 2):
+            return
+        if self._formula_line is not None:
+            self.MarkerDeleteAll(1)
+        self._formula_line = line
+        if line is not None:
+            self.MarkerAdd(line, 1)
+            self.EnsureVisible(line)
 
     def _margin(self, event=None):
         if event:

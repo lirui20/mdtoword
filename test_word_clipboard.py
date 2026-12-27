@@ -178,8 +178,8 @@ class ClipboardTests(unittest.TestCase):
                 '<ul><li>传动比<p><math display="block"><mi>i</mi></math></p></li></ul>')
         for render in (preview_page, clipboard_html):
             output = render(html)
-            self.assertEqual(output.count('<td align="center"'), 1)
-            self.assertIn('<td align="right"', output)
+            self.assertEqual(output.count('<td align="center"'), 3)
+            self.assertNotIn('<td align="right"', output)
             self.assertIn('margin-left:-36pt;', output)
 
     def test_remove_rules_only(self):

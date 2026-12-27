@@ -3,6 +3,7 @@
 import html
 from html.parser import HTMLParser
 import re
+from thesis import DEFAULT, ALIGN, TABLES
 
 
 # Word 粘贴 HTML 时可能忽略 head 中的 CSS。排版写在各段本身，
@@ -16,7 +17,6 @@ _HEADING = ("font-family:SimHei,'黑体',sans-serif;mso-fareast-font-family:黑�
 _LINE = "line-height:21pt;mso-line-height-rule:at-least;"
 _BLOCK = _TEXT + _LINE + "margin:0 0 8pt;"
 _INDENT = "text-indent:2em;mso-char-indent-count:2.0;"
-_CELL = _TEXT + "border:solid #b8c3cf .75pt;padding:4pt 7.5pt;vertical-align:middle;"
 HEADING_SIZES = (19, 15.5, 13.5, 12, 11, 10)
 _STYLES = {
     **{"h%d" % i: _HEADING + "font-size:%spt;line-height:%dpt;" % (size, round(size * 1.5))
@@ -27,8 +27,6 @@ _STYLES = {
     "ol": "margin:0 0 8pt;padding-left:36pt;",
     "blockquote": _BLOCK + "border-left:2pt solid #b2c4d5;padding-left:12pt;color:#54677a;",
     "table": "border-collapse:collapse;width:100%;margin:8pt 0;",
-    "th": _CELL + "font-weight:bold;",
-    "td": _CELL,
     "pre": "font:11pt Consolas,monospace;background-color:#f3f5f8;padding:9pt;white-space:pre-wrap;",
     "code": "font-family:Consolas,monospace;font-size:11pt;background-color:#f3f5f8;",
     "a": "color:#205e92;text-decoration:underline;",
@@ -55,9 +53,34 @@ class _PreviewParser(HTMLParser):
         columnlines rowlines columnspan minsize maxsize notation
     """.split())
 
-    def __init__(self, clipboard=False):
+    def __init__(self, clipboard=False, settings=DEFAULT):
         super().__init__()
+        self.cfg = settings
         self.parts = []
+        self.styles = dict(_STYLES)
+        self.block = _BLOCK
+        self.indent = _INDENT
+        self.cells = []
+        self.formats = {key: settings.cell_format(key == "th") for key in ("th", "td")}
+        self.first_heading = True
+        c = settings
+        if c != DEFAULT:
+            font = f"font-family:'{c.latin}','{c.font}',serif;mso-fareast-font-family:{c.font};"
+            text = font + f"font-size:{c.size}pt;color:#111;"
+            rule = "exactly" if c.fixed else "at-least"
+            self.block = text + f"line-height:{c.line}pt;mso-line-height-rule:{rule};margin:0 0 {c.after}pt;"
+            self.indent = f"text-indent:{c.indent}em;mso-char-indent-count:{c.indent}.0;"
+            self.styles["p"] = self.styles["li"] = self.block
+            for index, size in enumerate(c.sizes):
+                before, after = c.gap[index] if index < 3 else (12, 6)
+                self.styles[f"h{index+1}"] = (f"font-family:'{c.heading}';font-size:{size}pt;"
+                    f"font-weight:bold;margin:{before}pt 0 {after}pt;text-indent:0;"
+                    f"line-height:{c.line if c.fixed else round(size*1.5)}pt;color:#111;")
+            for tag in ("caption", "figcaption"):
+                self.styles[tag] = (font + f"font-size:{c.caption}pt;font-weight:{700 if c.bold else 400};"
+                                    "text-align:center;text-indent:0;margin:4pt 0;")
+            self.styles["figure"] = "margin:8pt 0;text-align:" + ("center","left","right")[ALIGN.index(c.align)] + ";"
+
         self.hidden = None
         self.clipboard = clipboard
         self.tables = []
@@ -76,8 +99,10 @@ class _PreviewParser(HTMLParser):
             attr = dict(attrs)
             alt = html.escape(attr.get("alt") or "未加载")
             src = attr.get("src") or ""
-            if self.clipboard and re.match(r"^(https?://|data:image/(png|jpeg|gif);base64,)", src, re.I):
-                self.parts.append('<img src="%s" alt="%s">' % (html.escape(src), alt))
+            if (re.match(r"^data:image/(png|jpeg|gif|webp|bmp);base64,", src, re.I)
+                    or (self.clipboard and re.match(r"^https?://", src, re.I))):
+                self.parts.append('<img style="max-width:%d%%;height:auto" src="%s" alt="%s">' %
+                                  (self.cfg.image, html.escape(src), alt))
             else:
                 self.parts.append("[图片：%s]" % alt)
             return
@@ -91,13 +116,44 @@ class _PreviewParser(HTMLParser):
             self.non_body_depth += 1
         if tag == "table":
             self.tables.append("md2word-equation" in (attr.get("class") or "").split())
-        style = _STYLES.get(tag, "")
+        style = self.styles.get(tag, "")
+        if tag == "h1":
+            if self.cfg.chapter_break and not self.first_heading:
+                style += "page-break-before:always;"
+            self.first_heading = False
+        ordinary_cell = tag in ("th", "td") and not any(self.tables)
+        if tag == "table" and not any(self.tables) and self.cfg.table == TABLES[1]:
+            style += "border-top:1.5pt solid #111;border-bottom:1.5pt solid #111;"
+        if ordinary_cell:
+            fmt = self.formats[tag]
+            align = fmt.align
+            if not align:
+                original = re.search(r"text-align:\s*(left|right|center)\b", attr.get("style") or "")
+                align = original[1] if original else ("center" if tag == "th" else "left")
+                if attr.get("align") in ("left", "center", "right"):
+                    align = attr["align"]
+            vertical = "middle" if fmt.vertical == "center" else fmt.vertical
+            self.parts.append(f' align="{align}" valign="{vertical}"')
+            font = (f"font-family:'{fmt.latin}','{fmt.font}',serif;mso-fareast-font-family:{fmt.font};"
+                    f"font-size:{self.cfg.cell}pt;font-weight:{'bold' if fmt.bold else 'normal'};"
+                    f"font-style:{'italic' if fmt.italic else 'normal'};text-align:{align};text-indent:0;")
+            self.cells.append((align, font))
+            style = font + f"vertical-align:{vertical};padding:4pt 7.5pt;"
+            if self.cfg.table == TABLES[0]:
+                style += "border:solid #b8c3cf .75pt;"
+            elif self.cfg.table == TABLES[1] and tag == "th":
+                style += "border-bottom:.75pt solid #111;"
         if tag == "math":
             self.math_depth += 1
             self.parts.append(' xmlns="http://www.w3.org/1998/Math/MathML"')
         if tag == "p" and (self.list_level or self.tables):
             style = _TEXT + _LINE + "margin:0 0 2pt;"
-        if tag == "p" and attr.get("class") == "md2word-display":
+        cell_text = tag in ("p", "li") and self.cells and not any(self.tables)
+        if cell_text:
+            align, font = self.cells[-1]
+            self.parts.append(f' align="{align}"')
+            style = font + "margin:0;"
+        if tag == "p" and not cell_text and attr.get("class") == "md2word-display":
             style = _TEXT + "text-indent:0;text-align:center;margin:8pt 0;line-height:normal;"
             if self.list_level and not self.tables:
                 style += "margin-left:-%dpt;" % (36 * self.list_level)
@@ -119,9 +175,9 @@ class _PreviewParser(HTMLParser):
             if (self.clipboard and tag == "a" and name == "href"
                     and re.match(r"^(?:https?://|mailto:|#)", value, re.I)):
                 self.parts.append(' href="%s"' % html.escape(value))
-            if name in self.attrs or (name == "class" and value == "md2word-equation"):
+            if name in self.attrs or (name == "class" and (value in ("md2word-equation", "mdw-ref") or re.fullmatch(r"mdw-\d+", value))):
                 self.parts.append(' %s="%s"' % (name, html.escape(value)))
-            elif name == "style":
+            elif name == "style" and not ordinary_cell and not cell_text:
                 align = re.search(r"text-align:\s*(left|right|center)\b", value)
                 if align:
                     self.parts.append(' align="%s"' % align[1])
@@ -129,7 +185,7 @@ class _PreviewParser(HTMLParser):
             elif name == "width" and tag == "mspace" and re.fullmatch(r"-?[\d.]+em", value):
                 self.parts.append(' width="%s"' % value)
         if tag == "p":
-            self.prose_style = (len(self.parts) if style == _BLOCK and not self.non_body_depth
+            self.prose_style = (len(self.parts) if style == self.block and not self.non_body_depth
                                 else None)
         if style:
             self.parts.append(' style="%s"' % style)
@@ -146,6 +202,8 @@ class _PreviewParser(HTMLParser):
                 self.math_depth = max(0, self.math_depth - 1)
             if tag in self.non_body:
                 self.non_body_depth = max(0, self.non_body_depth - 1)
+            if tag in ("td", "th") and self.cells and not any(self.tables):
+                self.cells.pop()
             if tag == "table" and self.tables:
                 self.tables.pop()
             if tag in ("ul", "ol"):
@@ -156,7 +214,7 @@ class _PreviewParser(HTMLParser):
         if not self.hidden:
             # 仅遇到数学对象以外的正文时缩进，跳过公式内部的文字和 LaTeX 注释。
             if self.prose_style is not None and not self.math_depth and data.strip():
-                self.parts[self.prose_style] = ' style="%s"' % (_BLOCK + _INDENT)
+                self.parts[self.prose_style] = ' style="%s"' % (self.block + self.indent)
                 self.prose_style = None
             self.parts.append(html.escape(data, quote=False))
 
@@ -205,6 +263,63 @@ td[align=center],th[align=center] {text-align:center}
 td[align=left],th[align=left] {text-align:left}
 aside {height:90vh; display:flex; flex-direction:column; justify-content:center; text-align:center;
        font:14px/2 "Microsoft YaHei UI",sans-serif; color:#647588}
+main.editing > div[class^=mdw-] {cursor:text; border-radius:4px; padding:1px 0}
+main.editing > div[class^=mdw-]:hover {outline:1px dashed #709aed; background:#f3f7ff}
+main.editing td.editable-number {position:relative; cursor:text; border-radius:4px}
+main.editing td.editable-number:hover {background:#dbeaff; color:#154cbd; outline:1px solid #9abdfb}
+main.editing td.number-edit {color:transparent; background:none}
+main.editing td.number-edit:hover {color:transparent; outline:none}
+main.editing .number-input {position:absolute; z-index:3; right:-4px; top:50%; transform:translateY(-50%);
+    width:88px; height:32px; padding:3px 7px; text-align:center; font:16px "Segoe UI",sans-serif;
+    background:white; border:1px solid #225fd2; border-radius:5px; color:#163663;
+    outline:3px solid #c8dfff; box-sizing:border-box}
+main.editing .number-hint {position:absolute; z-index:4; right:-5px; top:calc(50% + 22px);
+    border-radius:5px; padding:6px 10px; background:#233d60; color:white; pointer-events:none;
+    font:12px "Microsoft YaHei UI",sans-serif; white-space:normal; width:max-content; max-width:265px}
+main.editing .number-hint.above {top:auto; bottom:calc(50% + 22px)}
+main.editing .number-hint.invalid {background:#98351c}
+main.editing textarea {display:block; width:100%; min-height:60px; padding:9px;
+    border:1px solid #2764dc; border-radius:6px; color:#142748; background:#f7faff;
+    font:15px/1.75 "Microsoft YaHei UI",sans-serif; resize:vertical}
+main.editing .live-math {margin-top:6px; padding:8px 12px; border:1px solid #dce6f6;
+    background:#f7faff; border-radius:6px; cursor:default; overflow-anchor:none}
+main.editing .math-state {color:#285197; font:12px "Microsoft YaHei UI",sans-serif}
+main.editing .math-result {overflow:auto; max-height:220px; min-height:48px; display:flex;
+    align-items:safe center; padding:6px 0; font-size:19px; line-height:1.35; color:#112749}
+main.editing .math-result math {margin:auto; flex:none; overflow-wrap:normal}
+main.editing .live-math.pending .math-state {color:#975410}
+main.editing .live-math.pending .math-result {opacity:.68}
+main.editing .edit-actions {display:flex; align-items:center; gap:8px; padding:6px 0;
+    font:12px "Microsoft YaHei UI",sans-serif}
+main.editing .edit-actions small {margin-right:auto; color:#42618c; font:inherit}
+main.editing .edit-actions button {padding:4px 13px; font:inherit; white-space:nowrap;
+    border:1px solid #c8d6e9; border-radius:5px; color:#254166; background:white; cursor:pointer}
+main.editing .edit-actions button:last-child {color:white; background:#1858d9; border-color:#1858d9}
+main.editing .edit-actions button:hover {filter:brightness(.94)}
+main.editing .edit-actions button:disabled {opacity:.5; cursor:default}
+main.editing > .formula-editor[class^=mdw-] {
+    margin:10px 0; padding:0; border:1px solid #93b4ed; border-radius:9px;
+    overflow:hidden; background:#fff; cursor:default; box-shadow:0 2px 8px #245ba011}
+main.editing > .formula-editor[class^=mdw-]:hover {outline:none; background:#fff}
+.formula-title {display:flex; justify-content:space-between; align-items:center; gap:8px;
+    background:#eef4ff; padding:9px 14px; font:12px "Microsoft YaHei UI";color:#455f86}
+.formula-title strong {font-size:13px; color:#174895; white-space:pre}
+.source-row {display:flex; position:relative; background:#f7f9fd; border-block:1px solid #dbe5f4}
+.source-lines {position:absolute; inset:0 auto 0 0; overflow:hidden; text-align:right;
+    width:5ch; padding:10px 8px 10px 0; font:13px/23px Consolas,monospace; color:#687c9c}
+.source-lines .current {color:#0a52c9; font-weight:bold}
+main.editing .source-row textarea, .source-row .measure-lines {
+    padding:10px 12px; min-width:0; border:none; border-radius:0; resize:none; outline:none;
+    font:14px/23px Consolas,"Microsoft YaHei UI",monospace; background:white; color:#152e4b;
+    white-space:pre-wrap; word-break:break-all; overflow-wrap:anywhere; tab-size:4; margin:0}
+main.editing .source-row textarea {margin-left:38px; flex:1; min-height:46px; border-left:1px solid #dbe5f4}
+.source-row .measure-lines {position:absolute; visibility:hidden; pointer-events:none; top:0; left:0}
+main.editing .formula-editor .live-math {margin:0; border:none; border-radius:0; padding:10px 14px; background:white}
+main.editing .formula-editor .math-state {color:#536b8c}
+main.editing .formula-editor .pending .math-state {color:#a25611}
+main.editing .formula-editor .math-result {font-size:20px; padding:4px 0 8px}
+main.editing .formula-editor .edit-actions {padding:8px 12px; border-top:1px solid #e5ebf4; background:#fafcff}
+main.editing .formula-editor .edit-actions small {color:#5e7391}
 aside strong {font-size:18px; color:#30548c}
 aside p {margin:4px 20px}
 aside::before {content:""; align-self:center; width:37px; height:46px; margin-bottom:16px;
@@ -215,23 +330,23 @@ aside::before {content:""; align-self:center; width:37px; height:46px; margin-bo
 """
 
 
-def _formatted_body(source, clipboard=False):
-    # Word 默认居中单独占一格的公式。保留 Markdown 显式对齐和混排文本。
-    source = re.sub(
-        r'<td(?![^>]*\b(?:align|style)=)([^>]*)>(?=\s*<math\b(?:(?!</math>).)*</math>\s*</td>)',
-        r'<td\1 style="text-align:center">', source, flags=re.I | re.S)
+def _formatted_body(source, clipboard=False, settings=DEFAULT):
+    # DOCX 回读时 Pandoc 会丢掉公式表的 class，先识别再设置普通表格对齐。
+    if "<math" in source and "<table" in source:
+        source = _NUMBERED_ROW.sub(lambda m: m[0] if "md2word-equation" in m[0].split(">", 1)[0]
+                                   else m[0].replace("<table", '<table class="md2word-equation"', 1), source)
     # Pandoc 已把独立公式拆成段落；明确写入对齐方式，避免 Word 按行内处理。
     source = re.sub(r'<p>\s*(?=<math\b[^>]*\bdisplay="block")',
                     '<p class="md2word-display">', source, flags=re.I)
-    parser = _PreviewParser(clipboard)
+    parser = _PreviewParser(clipboard, settings)
     parser.feed(source)
     parser.close()
     return "".join(parser.parts)
 
 
-def clipboard_html(source):
+def clipboard_html(source, settings=DEFAULT):
     return ('<html lang="zh-CN"><head><meta charset="utf-8"></head><body>'
-            + _formatted_body(source, clipboard=True) + '</body></html>')
+            + _formatted_body(source, clipboard=True, settings=settings) + '</body></html>')
 
 
 # 仅匹配单行三列的编号公式。DOCX 回读、预览区选取的片段可能缺少
@@ -246,9 +361,20 @@ _NUMBERED_ROW = re.compile(
     r'</tr>\s*(?:</tbody>\s*)?</table>', re.I | re.S)
 
 
+# Word 可能套用目标文档的段落样式，简单单元格再显式写入段落对齐。
+_SIMPLE_CELL = re.compile(
+    r'(<t[dh]\b[^>]*\balign="(left|center|right)" valign="(?:middle|top|bottom)"'
+    r'[^>]*\bstyle="([^"]*?text-indent:\s*0(?:px|pt)?;)[^"]*">)'
+    r'((?:(?!</?t[dh]\b|<(?:p|div|ul|ol|table|pre)\b).)+)(?=</t[dh]>)', re.I | re.S)
+
+
 def word_clipboard_layout(document):
     """在生成 CF_HTML 偏移量之前补全 Word 粘贴时需要的表格和段落属性。"""
-    if '<math' not in document or '<table' not in document:
+    if '<table' not in document:
+        return document
+    document = _SIMPLE_CELL.sub(
+        lambda m: f'{m[1]}<p align="{m[2]}" style="{m[3]}margin:0;">{m[4]}</p>', document)
+    if '<math' not in document:
         return document
 
     def equation(match):
@@ -278,19 +404,24 @@ def word_clipboard_layout(document):
     return _NUMBERED_ROW.sub(equation, document)
 
 
-def preview_page(source, basic=False):
+def preview_page(source, basic=False, settings=DEFAULT):
     """返回安全的预览页。无 WebView2 时将 MathML 退化为可读的 TeX。"""
     if source is None:
         body = "<aside><strong>等待转换</strong><p>在左侧粘贴 Markdown，点击“转换并复制”后查看排版。</p></aside>"
     else:
-        body = "<main>" + _formatted_body(source) + "</main>"
+        body = "<main>" + _formatted_body(source, settings=settings) + "</main>"
     if basic:
         def math_text(match):
             tex = re.search(r"<annotation\b[^>]*>(.*?)</annotation>", match[0], re.S)
             return "<code>%s</code>" % tex[1] if tex else match[0]
 
         return re.sub(r"<math\b[^>]*>.*?</math>", math_text, body, flags=re.S)
+    style = _CSS
+    if settings != DEFAULT:
+        c = settings
+        style += (f".paper{{padding:{c.top}cm {c.right}cm {c.bottom}cm {c.left+c.gutter}cm}}"
+                  f".pageNo{{right:{c.right}cm}}")
     return ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
-            '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
+            '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; '
             'style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">'
-            '<style>' + _CSS + '</style></head><body>' + body + '</body></html>')
+            '<style>' + style + '</style></head><body>' + body + '</body></html>')
