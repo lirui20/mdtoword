@@ -1,5 +1,5 @@
 // 此脚本仅由本地程序在经过白名单过滤的预览页加载后注入。
-(() => {
+window.startPreview = () => {
   const main = document.querySelector("main");
   if (!main || main.dataset.ready) return;
   const send = data => window.previewBridge.postMessage(JSON.stringify(data));
@@ -677,5 +677,4 @@
     main.replaceChildren(...original.cloneNode(true).childNodes);
     send({type:"error",message:String(err)});
   }
-})();
-
+};
