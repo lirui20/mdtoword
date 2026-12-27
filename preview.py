@@ -3,14 +3,14 @@
 import html
 from html.parser import HTMLParser
 import re
-from thesis import DEFAULT, ALIGN, TABLES
+from thesis import DEFAULT, ALIGN, TABLES, note_paragraph
 
 
 # Word 粘贴 HTML 时可能忽略 head 中的 CSS。排版写在各段本身，
 # 预览页的样式表只保留画布、滚动和浏览器专用的显示细节。
 _TEXT = ("font-family:'Times New Roman',SimSun,serif;mso-fareast-font-family:宋体;"
          "font-size:12pt;color:#202b38;")
-_HEADING = ("font-family:SimHei,'黑体',sans-serif;mso-fareast-font-family:黑体;"
+_HEADING = ("font-family:'Times New Roman',SimHei,'黑体',sans-serif;mso-fareast-font-family:黑体;"
             "font-weight:bold;color:#233d57;text-indent:0;margin:12pt 0 6pt;")
 # Word 的百分比行距以字体的单倍行高为基准，浏览器则以字号为基准。
 # 统一使用磅值并允许行高扩展，避免分式、根号被固定行距裁切。
@@ -25,8 +25,8 @@ _STYLES = {
     "ul": "margin:0 0 8pt;padding-left:36pt;",
     "ol": "margin:0 0 8pt;padding-left:36pt;",
     "blockquote": _BLOCK + "border-left:2pt solid #b2c4d5;padding-left:12pt;color:#54677a;",
-    "pre": "font:11pt Consolas,monospace;background-color:#f3f5f8;padding:9pt;white-space:pre-wrap;",
-    "code": "font-family:Consolas,monospace;font-size:11pt;background-color:#f3f5f8;",
+    "pre": "font:11pt 'Times New Roman',SimSun,serif;background-color:#f3f5f8;padding:9pt;white-space:pre-wrap;",
+    "code": "font-family:'Times New Roman',SimSun,serif;font-size:11pt;background-color:#f3f5f8;",
     "a": "color:#205e92;text-decoration:underline;",
 }
 
@@ -68,11 +68,16 @@ class _PreviewParser(HTMLParser):
         self.cells = []
         self.formats = {key: settings.cell_format(key == "th") for key in ("th", "td")}
         self.first_heading = True
+        self.in_references = False
+        self.chapter_style = None
         c = settings
         font = f"font-family:'{c.latin}','{c.font}',serif;mso-fareast-font-family:{c.font};"
+        self.small = font + "font-size:10.5pt;color:#000;"
+        self.formula_text = self.small if c.handbook else _TEXT
         for tag in ("caption", "figcaption"):
             self.styles[tag] = (font + f"font-size:{c.caption}pt;font-weight:{700 if c.bold else 400};"
-                                "text-align:center;text-indent:0;margin:4pt 0;")
+                                "text-align:center;text-indent:0;margin:4pt 0;"
+                                + ("line-height:normal;" if c.handbook else ""))
         if c != DEFAULT:
             text = font + f"font-size:{c.size}pt;color:#111;"
             rule = "exactly" if c.fixed else "at-least"
@@ -81,9 +86,14 @@ class _PreviewParser(HTMLParser):
             self.styles["p"] = self.styles["li"] = self.block
             for index, size in enumerate(c.sizes):
                 before, after = c.gap[index] if index < 3 else (12, 6)
-                self.styles[f"h{index+1}"] = (f"font-family:'{c.heading}';font-size:{size}pt;"
+                self.styles[f"h{index+1}"] = (f"font-family:'{c.latin}','{c.heading}',serif;"
+                    f"mso-fareast-font-family:{c.heading};font-size:{size}pt;"
                     f"font-weight:bold;margin:{before}pt 0 {after}pt;text-indent:0;"
                     f"line-height:{c.line if c.fixed else round(size*1.5)}pt;color:#111;")
+                if c.handbook:
+                    self.styles[f"h{index+1}"] += ("text-align:center;" if not index else "text-align:left;")
+                    if c.fixed:
+                        self.styles[f"h{index+1}"] += "mso-line-height-rule:exactly;"
             self.styles["figure"] = "margin:8pt 0;text-align:" + ("center","left","right")[ALIGN.index(c.align)] + ";"
 
         self.hidden = None
@@ -125,6 +135,7 @@ class _PreviewParser(HTMLParser):
             self.tables.append(equation)
             self.parts.append(' width="100%" align="center" cellspacing="0"')
         if tag == "h1":
+            self.in_references = False
             if self.cfg.chapter_break and not self.first_heading:
                 style += "page-break-before:always;"
             self.first_heading = False
@@ -146,6 +157,8 @@ class _PreviewParser(HTMLParser):
                     f"font-style:{'italic' if fmt.italic else 'normal'};text-align:{align};text-indent:0;")
             self.cells.append((align, font))
             style = font + f"vertical-align:{vertical};padding:4pt {self.cfg.cell_padding_pt}pt;"
+            if self.cfg.handbook:
+                style += "line-height:normal;"
             if self.cfg.table == TABLES[0]:
                 style += "border:solid #b8c3cf .75pt;"
             elif self.cfg.table == TABLES[1] and tag == "th":
@@ -153,6 +166,8 @@ class _PreviewParser(HTMLParser):
         if tag == "math":
             self.math_depth += 1
             self.parts.append(' xmlns="http://www.w3.org/1998/Math/MathML"')
+        if tag in ("mi", "mn"):
+            style = f"font-family:'{self.cfg.latin}','Cambria Math',math;"
         if tag == "p" and (self.list_level or self.tables):
             style = _TEXT + _LINE + "margin:0 0 2pt;"
         cell_text = tag in ("p", "li") and self.cells and not any(self.tables)
@@ -161,17 +176,21 @@ class _PreviewParser(HTMLParser):
             self.parts.append(f' align="{align}"')
             style = font + "margin:0;"
         if tag == "p" and not cell_text and attr.get("class") == "md2word-display":
-            style = _TEXT + "text-indent:0;text-align:center;margin:8pt 0;line-height:normal;"
+            style = self.formula_text + "text-indent:0;text-align:center;margin:8pt 0;line-height:normal;"
             if self.list_level and not self.tables:
                 style += "margin-left:-%dpt;" % (36 * self.list_level)
             self.parts.append(' align="center"')
         if tag == "p" and attr.get("class") == "subtitle":
-            style = _STYLES["h2"]
+            style = self.styles["h2"]
         if self.tables and self.tables[-1]:
             if tag == "td":
-                style = _TEXT + "border:none;padding:0;vertical-align:middle;"
+                style = self.formula_text + "border:none;padding:0;vertical-align:middle;"
+                if self.cfg.handbook:
+                    style += "line-height:normal;"
             elif tag == "table":
                 style += "border:none;"
+                if self.cfg.handbook:
+                    style += "font-size:10.5pt;"
         if tag == "col":
             width = re.search(r"\bwidth:\s*(\d{1,3}(?:\.\d+)?%)", attr.get("style") or "")
             if width:
@@ -191,6 +210,10 @@ class _PreviewParser(HTMLParser):
                     style += "text-align:%s;" % align[1]
             elif name == "width" and tag == "mspace" and re.fullmatch(r"-?[\d.]+em", value):
                 self.parts.append(' width="%s"' % value)
+        if self.cfg.handbook and tag == "h1":
+            self.chapter_style = len(self.parts)
+        if self.in_references and tag in ("li","p") and not self.tables and not self.non_body_depth:
+            style = self.small + f"line-height:{self.cfg.line}pt;mso-line-height-rule:exactly;text-indent:0;margin:0;"
         if tag == "p":
             self.prose_style = (len(self.parts) if style == self.block and not self.non_body_depth
                                 else None)
@@ -205,6 +228,8 @@ class _PreviewParser(HTMLParser):
         elif tag in self.tags and tag not in ("col", "br"):
             if tag == "p":
                 self.prose_style = None
+            if tag == "h1":
+                self.chapter_style = None
             if tag == "math":
                 self.math_depth = max(0, self.math_depth - 1)
             if tag in self.non_body:
@@ -219,13 +244,25 @@ class _PreviewParser(HTMLParser):
 
     def handle_data(self, data):
         if not self.hidden:
+            if self.chapter_style is not None and data.strip():
+                title = "".join(data.split())
+                self.in_references = title == "参考文献"
+                if title in ("参考文献", "致谢"):
+                    i = self.chapter_style
+                    self.parts[i] = self.parts[i].replace("font-weight:bold;", "font-weight:normal;")
+                self.chapter_style = None
             # 仅对有正文文字的段落设置对齐和缩进，跳过公式内部的文字和 LaTeX 注释。
             if self.prose_style is not None and not self.math_depth and data.strip():
                 align = self.cfg.body_alignment
+                style = self.block + self.indent
+                if self.cfg.handbook and note_paragraph(data):
+                    align = "left"
+                    style = self.small + "line-height:normal;margin:0;"
+                    style += _INDENT if data.lstrip().startswith("式中") else "text-indent:0;"
                 # 分页以 p[align=center] 识别独立公式，居中正文仅用 CSS 标记。
                 attr = "" if align == "center" else f' align="{align}"'
                 self.parts[self.prose_style] = (
-                    f'{attr} style="{self.block}{self.indent}text-align:{align};"')
+                    f'{attr} style="{style}text-align:{align};"')
                 self.prose_style = None
             self.parts.append(html.escape(data, quote=False))
 
@@ -392,6 +429,8 @@ def word_clipboard_layout(document):
         # 与导出的 8 / 84 / 8 三列等比。Word 可能忽略 colgroup，
         # 还会为裸文本套用默认段落，因此同时指定 td 和 p 的对齐方式。
         cells = []
+        small = re.search(r"font-size:\s*10\.5pt\b", match[0].partition(">")[0])
+        text = _TEXT.replace("12pt", "10.5pt") if small else _TEXT
         widths = (8, 84, 8)
         for width, align, content in zip(widths, ('left', 'center', 'right'),
                                          ('&#160;', match['math'], match['number'])):
@@ -400,7 +439,7 @@ def word_clipboard_layout(document):
                 f'<td width="{width}%" align="{align}" valign="middle" '
                 f'style="width:{width}%;mso-width-percent:{width * 10};'
                 f'border:none;padding:0cm;vertical-align:middle;text-align:{align};{nowrap}">'
-                f'<p align="{align}" style="{_TEXT}margin:0cm;text-indent:0cm;'
+                f'<p align="{align}" style="{text}margin:0cm;text-indent:0cm;'
                 f'line-height:normal;text-align:{align};{nowrap}">{content}</p></td>')
         cols = ''.join(f'<col width="{w}%" style="width:{w}%;">' for w in widths)
         return (

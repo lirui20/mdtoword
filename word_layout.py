@@ -94,7 +94,9 @@ def _styles(raw, cfg):
             child(props, "spacing", before=round(before*20), after=round(after*20),
                   line=line if cfg.fixed else round(size * 1.5) * 20, lineRule=rule)
             if cfg.handbook:
-                child(props, "jc", val="center" if level == 1 else "left")
+                jc = child(props, "jc", val="center" if level == 1 else "left")
+                props.remove(jc)
+                props.insert(next((i for i, el in enumerate(props) if el.tag == W+"outlineLvl"), len(props)), jc)
             font(style, cfg.latin, cfg.heading, size, "000000" if cfg.thesis else "233D57", bold=True)
         else:
             run = child(style, "rPr")
@@ -169,7 +171,27 @@ def _cell_paragraph(p, pr, fmt, size, header):
         child(props, "sz", val=round(size*2))
 
 
+def _math_text(p, cfg, size=None):
+    """仅给原生公式中的字母、数字指定西文字体，保留数学结构和运算符字体。"""
+    for run in p.iter(M+"r"):
+        token = run.find(M+"t")
+        if token is None:
+            continue
+        latin = re.search("[A-Za-z0-9]", token.text or "")
+        if not latin and size is None:
+            continue
+        props = run.find(W+"rPr")
+        if props is None:
+            props = ET.Element(W+"rPr")
+            run.insert(list(run).index(token), props)
+        if latin:
+            _latin_font(child(props, "rFonts"), cfg.latin)
+        if size is not None:
+            child(props, "sz", val=round(size*2))
+
+
 def _small_text(p, cfg):
+    _math_text(p, cfg, 10.5)
     for run in p.iter(W+"r"):
         if run.find(W+"t") is not None:
             props = _props(run, "rPr")
@@ -269,6 +291,8 @@ def _table(tbl, total, default, cfg):
                     child(pr, "jc", val=("left", "center", "right")[index])
                 else:
                     _cell_paragraph(p, pr, formats[header], cfg.cell, header)
+                    if cfg.handbook:
+                        _math_text(p, cfg, cfg.cell)
             index = end
     return int(equation or template_table)
 
@@ -356,6 +380,7 @@ def apply_layout(files, default, settings=None):
     total = TEXT_WIDTH
     if default:
         files["word/styles.xml"] = _styles(files["word/styles.xml"], cfg)
+        _math_text(body, cfg)
         child(section, "pgSz", w=PAGE_WIDTH, h=PAGE_HEIGHT)
         margins = {key: round(getattr(cfg, key) * 1440 / 2.54)
                    for key in ("left", "right", "top", "bottom", "gutter")}
@@ -425,6 +450,8 @@ def apply_layout(files, default, settings=None):
                         child(pr, "jc", val="both" if in_references else "left")
                     continue
             if p.find(M + "oMathPara") is not None:
+                if cfg.handbook:
+                    _math_text(p, cfg, 10.5)
                 child(pr, "keepLines")
                 child(pr, "spacing", before=100, after=100, line=240, lineRule="auto")
                 child(pr, "jc", val="center")
