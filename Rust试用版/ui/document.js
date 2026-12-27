@@ -135,3 +135,82 @@ function formula(text,caret){
  if(!tex||tex.split('{').length!==tex.split('}').length)throw Error('公式尚未写完')
  return {tex,kind:m.groups.inline?'InlineMath':'DisplayMath'}
 }
+
+function formatted(raw,c){
+ const t=document.createElement('template');t.innerHTML=raw
+ const root=t.content
+ const allowed=new Set('p br h1 h2 h3 h4 h5 h6 div span section article header footer nav strong b i em u s del ins mark small sub sup a blockquote pre code kbd ol ul li dl dt dd figure figcaption table caption colgroup col thead tbody tfoot tr th td math semantics annotation mrow mi mn mo mtext mspace ms mfrac msqrt mroot mstyle merror mpadded mphantom menclose msub msup msubsup munder mover munderover mmultiscripts mprescripts none mtable mtr mtd mfenced img'.split(' '))
+ for(const el of all('*',root)){
+ const tag=el.localName
+ if(!allowed.has(tag)){el.remove();continue}
+ const cls=el.getAttribute('class')||'',url=el.getAttribute('src')||'',align=el.style?.textAlign
+ for(const a of Array.from(el.attributes))if(!/^(?:start|colspan|rowspan|display|mathvariant|mathsize|stretchy|fence|separator|symmetric|largeop|movablelimits|accent|accentunder|linethickness|notation|encoding|columnalign|rowalign|xmlns|alt|scriptlevel|displaystyle)$/.test(a.name))el.removeAttribute(a.name)
+ if(/^(mdw-\d+|md2word-equation|mdw-ref)$/.test(cls))el.setAttribute('class',cls)
+ if(tag==='math')el.setAttribute('xmlns','http://www.w3.org/1998/Math/MathML')
+ if(tag==='img'){
+ if(!/^data:image\/(png|gif|jpeg|bmp|webp|jpg);base64,/i.test(url)){el.replaceWith(document.createTextNode('[图片：'+el.alt+']'));continue}
+ el.src=url;el.style.maxWidth=c.image+'%'
+ }
+ if(['left','right','center'].includes(align))el.style.textAlign=align
+ }
+ const font="font-family:'"+c.latin+"','"+c.font+"',serif;font-size:"+c.size+"pt;color:#202b38;"
+ const align=x=>({'左对齐':'left','右对齐':'right','居中':'center'}[x]||'center')
+ for(const p of all('p,li,figcaption,caption',root)){
+ const cap=p.matches('figcaption,caption')||p.closest('figcaption,caption')
+ const pic=p.querySelector('img'),eq=p.querySelector('math[display=block]')
+ const a=pic?align(c.align):eq||cap?'center':null
+ p.style.cssText=font+'margin:0 0 '+c.after+'pt;line-height:'+(eq||pic?'normal':c.line+'pt')+';text-indent:'+(a||p.closest('ol,ul,table,blockquote')?0:c.indent)+'em;'
+ if(a){p.style.textAlign=a;p.setAttribute('align',a)}
+ if(cap){p.style.fontSize=c.caption+'pt';p.style.fontWeight=c.bold?'bold':'normal';p.style.margin='4pt 0'}
+ }
+ for(const h of all('h1,h2,h3,h4,h5,h6',root)){
+ h.style.cssText='font-family:'+c.heading+',sans-serif;font-weight:bold;color:#202b38;text-indent:0;font-size:'+(c[h.localName]||12)+'pt;margin:12pt 0 6pt;line-height:1.5'
+ if(c.chapter_break&&h.localName==='h1')h.style.pageBreakBefore='always'
+ }
+ for(const table of all('table',root)){
+ const rows=Array.from(table.rows),cells=rows[0]?.cells
+ const eq=table.classList.contains('md2word-equation')||rows.length===1&&cells?.length===3&&cells[1].querySelector('math[display=block]')&&cells[2].textContent.trim().startsWith('(')
+ table.style.cssText='width:100%;border-collapse:collapse;margin:8pt 0;'+(eq?'table-layout:fixed;':'')
+ table.setAttribute('width','100%')
+ if(eq){
+ table.className='md2word-equation'
+ all('col',table).forEach((col,i)=>col.style.width=[8,84,8][i]+'%')
+ Array.from(cells).forEach((el,i)=>{
+ const a=['left','center','right'][i],w=[8,84,8][i]+'%'
+ el.setAttribute('align',a);el.setAttribute('width',w);el.setAttribute('valign','middle')
+ el.style.cssText=font+'width:'+w+';border:none;padding:0;text-align:'+a+';vertical-align:middle;text-indent:0;'+(i===2?'white-space:nowrap':'')
+ if(el.children[0]?.localName==='p')el.children[0].replaceWith(...el.children[0].childNodes)
+ })
+ continue
+ }
+ const three=c.table==='三线表',grid=c.table==='普通网格'
+ if(three){table.style.borderTop=table.style.borderBottom='1.5pt solid black'}
+ const latin=c.cell_latin==='跟随正文'?c.latin:c.cell_latin,cn=c.cell_font==='跟随正文'?c.font:c.cell_font
+ for(const cell of all('th,td',table)){
+ const h=cell.localName==='th',style=h?c.header_style:c.cell_style
+ const ha=h?c.header_align:c.cell_align,va=({'靠上':'top','靠下':'bottom'}[c.cell_vertical]||'middle'),a=ha==='跟随 Markdown'?cell.style.textAlign||(h?'center':'left'):align(ha)
+ const common="font-family:'"+latin+"','"+cn+"',serif;font-size:"+c.cell+'pt;font-weight:'+(style.includes('加粗')?'bold':'normal')+';font-style:'+(style.includes('斜体')?'italic':'normal')+';text-indent:0;text-align:'+a+';'
+ cell.style.cssText=common+'padding:4pt 6pt;vertical-align:'+va+';'+(grid?'border:0.75pt solid #b8c3cf;':three&&h?'border-bottom:.75pt solid black;':'border:none;')
+ cell.setAttribute('align',a);cell.setAttribute('valign',va)
+ for(const p of all('p',cell))p.style.cssText=common+'margin:0'
+ }
+ }
+ return t.innerHTML
+}
+function clipboardHtml(html){
+ const t=document.createElement('template');t.innerHTML=html
+ for(const cell of all('th,td',t.content)){
+ if(cell.closest('table.md2word-equation')){
+ const a=cell.getAttribute('align')||'center',w=cell.getAttribute('width')||'8%'
+ const table=cell.closest('table');table.setAttribute('style',table.style.cssText+';mso-table-layout-alt:fixed;mso-table-lspace:0pt;mso-table-rspace:0pt;')
+ if(!cell.textContent.trim())cell.textContent='\xa0'
+ cell.innerHTML='<p align="'+a+'" style="width:auto;margin:0;line-height:normal;text-indent:0;text-align:'+a+';'+(a==='right'?'white-space:nowrap;':'')+'">'+cell.innerHTML+'</p>'
+ cell.setAttribute('style',cell.style.cssText+';mso-width-percent:'+(parseInt(w)*10)+';')
+ }else if(!cell.querySelector('p,div,ul,ol,table,pre')){
+ const p=document.createElement('p')
+ for(const k of ['textAlign','fontFamily','fontSize','fontWeight','fontStyle'])p.style[k]=cell.style[k]
+ p.style.margin='0';p.style.textIndent='0';p.setAttribute('align',cell.getAttribute('align')||'center')
+ p.append(...cell.childNodes);cell.append(p)
+ }}
+ return t.innerHTML
+}
