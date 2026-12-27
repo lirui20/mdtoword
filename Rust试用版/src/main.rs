@@ -1,1 +1,114 @@
-fn main(){tauri::Builder::default().run(tauri::generate_context!()).unwrap();}
+#![windows_subsystem="windows"]
+mod engine;
+mod word;
+use engine::*;
+use std::{fs,path::{Path,PathBuf},collections::HashSet,process::Command,os::windows::process::CommandExt};
+use serde_json::{Value as V,json};
+use tauri::Manager;
+fn check_mode()->bool{std::env::args().any(|v|v=="--verify")}
+fn md(file:&Path)->bool{matches!(file.extension().and_then(|x|x.to_str()).unwrap_or("").to_lowercase().as_str(),"md"|"markdown"|"mdown"|"mkd"|"mkdn"|"txt")}
+fn pick(a:&V)->Res<V>{
+ let d=rfd::FileDialog::new();
+ match s(a,"kind"){
+ "folder"=>Ok(json!(d.pick_folder())),
+ "image"=>Ok(json!(d.add_filter("图片",&["png","jpg","jpeg","gif","bmp","webp"]).pick_file())),
+ "word"=>Ok(json!(d.add_filter("Word",&["docx"]).pick_file())),
+ "save"=>Ok(json!(d.add_filter("Word",&["docx"]).set_file_name(s(a,"name")).save_file().map(|mut p|{p.set_extension("docx");p}))),
+ _=>Ok(json!(d.add_filter("Markdown",&["md","markdown","mdown","mkd","mkdn","txt"]).pick_files().unwrap_or_default()))
+ }
+}
+fn files(a:&V)->Res<V>{
+ let mut items=vec![];
+ for item in a["paths"].as_array().ok_or("请选择文件")?{
+ let base=Path::new(item.as_str().ok_or("路径无效")?);
+ let depth=if on(a,"recursive"){usize::MAX}else{1};
+ for e in walkdir::WalkDir::new(base).max_depth(depth).sort_by_file_name(){
+ let entry=e.map_err(err)?;let p=entry.path();
+ if entry.file_type().is_file() && md(p){
+ items.push(json!({"src":p,"rel":p.parent().and_then(|x|x.strip_prefix(base).ok()).unwrap_or(Path::new("")),"folder":p.parent(),"name":p.file_name().unwrap().to_string_lossy()}));
+ }
+ }}
+ Ok(json!(items))
+}
+fn plan(a:&V)->Res<V>{
+ let mut used=HashSet::new();
+ let mut out=Vec::new();
+ for file in a["items"].as_array().ok_or("缺少输入")?{
+ let src=Path::new(s(file,"src"));
+ let mut root=if on(a,"same"){src.parent().ok_or("路径无效")?.to_path_buf()}else{PathBuf::from(s(a,"dir"))};
+ if !on(a,"same")&&on(a,"tree"){
+ let rel=Path::new(s(file,"rel"));
+ if !rel.components().all(|x|matches!(x,std::path::Component::Normal(_))){return Err("无效的相对路径".into())}
+ root.push(rel);
+ }
+ if !root.is_absolute(){return Err("请选择输出目录".into())}
+ let stem=src.file_stem().ok_or("无效文件名")?.to_string_lossy();
+ let mut n=1;let mut dst=root.join(format!("{stem}.docx"));
+ while !used.insert(dst.to_string_lossy().to_lowercase()){
+ n+=1;dst=root.join(format!("{stem} ({n}).docx"));
+ if dst.exists(){used.insert(dst.to_string_lossy().to_lowercase());}
+ }
+ let overwrite=on(a,"overwrite")&&n==1;
+ out.push(json!({"dst":dst,"overwrite":overwrite,"skip":dst.exists()&&!overwrite}));
+ }
+ Ok(json!(out))
+}
+fn copy(a:&V)->Res<V>{
+ let html=s(a,"html");let text=s(a,"text");
+ let mut data=Vec::new();
+ if !html.is_empty(){
+ let begin="<html><head><meta charset=\"utf-8\"></head><body><!--StartFragment-->";
+ let end="<!--EndFragment--></body></html>";
+ let header=|i:usize,j:usize,x:usize,y:usize|format!("Version:1.0\r\nStartHTML:{i:010}\r\nEndHTML:{j:010}\r\nStartFragment:{x:010}\r\nEndFragment:{y:010}\r\n");
+ let i=header(0,0,0,0).len();let x=i+begin.len();let y=x+html.len();
+ data=format!("{}{begin}{html}{end}\0",header(i,y+end.len(),x,y)).into_bytes();
+ if &data[x..y]!=html.as_bytes(){return Err("剪贴板偏移量错误".into())}
+ }
+ if check_mode(){return Ok(json!(data.len()))}
+ use clipboard_win::{Clipboard,raw,options::NoClear};
+ let _guard=Clipboard::new_attempts(30).map_err(err)?;
+ if data.is_empty(){raw::set_string(text).map_err(err)?;}else{
+ let id=raw::register_format("HTML Format").ok_or("无法注册富文本")?.get();
+ raw::set(id,&data).map_err(err)?;
+ raw::set_string_with(text,NoClear).map_err(err)?;
+ }
+ Ok(json!(true))
+}
+fn handle(op:&str,a:V)->Res<V>{
+ let p=Path::new(s(&a,"src"));
+ match op{
+ "convert"=>convert(&a),"math"=>math(&a),"pdf"=>pdf(&a),"copy"=>copy(&a),
+ "paste"=>clipboard_win::get_clipboard_string().map(|x|json!(x)).map_err(err),
+ "savecopy"=>save_copy(p,Path::new(s(&a,"dst")),true),
+ "pick"=>pick(&a),"files"=>files(&a),"plan"=>plan(&a),
+ "read" if md(p)=>fs::read_to_string(p).map(|v|json!(v.trim_start_matches('\u{feff}'))).map_err(err),
+ "open" if p.is_dir()=>{Command::new("explorer.exe").arg(p.canonicalize().map_err(err)?).creation_flags(0x08000000).spawn().map_err(err)?;Ok(V::Null)},
+ "help" if ["https://yjs.nchu.edu.cn/xzzq1/xszq/content_181758","https://jxjy.nchu.edu.cn/xljydt/content_150469"].contains(&s(&a,"src"))=>{Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler",s(&a,"src")]).spawn().map_err(err)?;Ok(V::Null)},
+ "init"=>Ok(json!({"verify":check_mode(),"dir":scratch()})),
+ "fixture" if check_mode()=>fixture(&a),
+ _=>Err("未知请求".into())
+ }
+}
+fn fixture(a:&V)->Res<V>{
+ let base=scratch();
+ for dir in ["A","B"]{fs::create_dir_all(base.join(dir)).map_err(err)?;fs::write(base.join(dir).join("同名.md"),s(a,"text")).map_err(err)?;}
+ fs::write(base.join("样图.png"),include_bytes!("../ui/logo.png")).map_err(err)?;
+ Ok(json!(base))
+}
+#[tauri::command]
+async fn api(op:String,a:V)->Res<V>{tauri::async_runtime::spawn_blocking(move||handle(&op,a)).await.map_err(err)?}
+#[tauri::command]
+fn ready(app:tauri::AppHandle,report:String){
+ let w=app.get_webview_window("main").unwrap();
+ if report.is_empty(){
+ if check_mode(){let _=w.set_position(tauri::LogicalPosition::new(-5000.,-5000.));}
+ let _=w.show();
+ }else if check_mode(){
+ let dir=std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+ let _=fs::write(dir.join("verify.json"),report);
+ app.exit(0)
+ }
+}
+fn main(){
+ tauri::Builder::default().invoke_handler(tauri::generate_handler![api,ready]).build(tauri::generate_context!()).expect("请检查系统 WebView2").run(|_,e|if matches!(e,tauri::RunEvent::Exit){cleanup()})
+}
