@@ -302,12 +302,17 @@ def caption_groups(text):
                 prev -= 1
             while after < len(lines) and not lines[after].strip():
                 after += 1
+            if prev >= 0 and groups and starts[prev] < groups[-1][1]:
+                prev = -1  # 前一张表已经使用了这行下置题注。
             if prev >= 0 and re.match(r"^(?:Table)?:[ \t]", lines[prev]):
                 replacement = lines[prev] + "\n\n" + "\n".join(lines[a:b+1])
                 a = prev
+            elif (after < len(lines) and re.match(r"^(?:Table)?:[ \t]", lines[after])
+                  and not (prev >= 0 and _manual_caption(lines[prev], "表"))):
+                # 保持 Pandoc 下置题注和原表的关联，避免双向编辑时被下一张表取走。
+                b = after
+                replacement = "\n".join(lines[a:b+1])
             else:
-                if after < len(lines) and re.match(r"^(?:Table)?:[ \t]", lines[after]):
-                    continue
                 title = _manual_caption(lines[prev], "表") if prev >= 0 else None
                 table_start, table_end = a, b
                 if title:

@@ -263,6 +263,9 @@ class ConversionTests(unittest.TestCase):
         self.assertFalse(thesis.caption_groups("~~~\n"+title+"\n\n"+table+"\n~~~"))
         pair = table + "\n\n" + title + "\n\n" + table
         self.assertEqual(thesis.caption_groups(pair)[0][0], len(table)+2)
+        tables = [table+"\n\n: 数据一", table+"\n\n: 数据二"]
+        pair = "\n\n".join(tables)
+        self.assertEqual([pair[a:b] for a,b in linked_edit.blocks(pair)], tables)
         source = "**"+title+"**\n\n"+table+"\n\n![](logo/logo.png)\n\n**图 1 示意图**"
         md = self.root / "题注.md"
         md.write_text(source, encoding="utf8")
