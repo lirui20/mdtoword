@@ -21,6 +21,7 @@ def sample():
 
 
 def run():
+    m.enable_high_dpi()
     app = wx.App(False)
     system_clipboard = wx.TheClipboard
     f = m.MainFrame()
@@ -31,6 +32,7 @@ def run():
     v = card.view
     f.SetPosition((-5000,-5000))
     f.ShowWithoutActivating()
+    print("Window DPI / size", f.GetDPI(), f.GetSize(),flush=True)
     copies, messages, renders = [], [], []
     temp = tempfile.TemporaryDirectory()
     dst = Path(temp.name) / "分页测试.docx"
@@ -157,7 +159,12 @@ def run():
         yield 2550
         assert f.notice.IsShown()
         yield 1250
-        assert not f.notice.IsShown() and card.GetScreenRect() == preview_rect
+        # 留出调度余量，定时器可能晚于第一帧重绘。
+        for _ in range(10):
+            if not f.notice.IsShown(): break
+            yield 50
+        assert not f.notice.IsShown(), (f.notice.Label, f.notice._timer.IsRunning())
+        assert card.GetScreenRect() == preview_rect, (card.GetScreenRect(), preview_rect)
         check_alignment()
         print("PASS notice appeared, no focus/layout change, auto-dismiss", flush=True)
         info=js("""const q=s=>document.querySelectorAll(s);
@@ -165,6 +172,12 @@ def run():
         [...q('.content')].filter(a=>a.scrollHeight>a.clientHeight+1).length,q('math').length]""")
         print('sheets, repeated headers, rows, overflow, formulas',info,flush=True)
         assert info[0]>=3 and info[1]>=2 and info[2:]==[96,0,2]
+        edges=js("""return [...document.querySelectorAll('main table')].map(t=>{
+          const r=t.getBoundingClientRect(), area=t.closest('.content').getBoundingClientRect();
+          return [(r.left-area.left)/area.width,(area.right-r.right)/area.width];
+        })""")
+        expected=(1000-DEFAULT.table_permille)/2000
+        assert edges and all(abs(gap-expected)<.003 for pair in edges for gap in pair), edges
         assert card.next.IsEnabled()
         card.next._emit()
         yield from wait(lambda: '第 2 ' in card.note.Label)
@@ -299,7 +312,9 @@ def run():
               })
             });host.remove();return gaps""" % json.dumps(rich))
             print('Number positions, gap to right (px)',gaps,flush=True)
-            assert all(len(row)==4 and max(map(abs,row))<1 for row in gaps)
+            for w,row in zip((554,720),gaps):
+                expected=w*(1000-DEFAULT.table_permille)/2000
+                assert len(row)==4 and all(abs(gap-expected)<1 for gap in row), (expected,row)
         original = f._set_clipboard_rich
         f._set_clipboard_rich = lambda *_: False
         f.btn_md_convert._emit()

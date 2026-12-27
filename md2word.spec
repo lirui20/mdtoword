@@ -8,6 +8,7 @@
 import os
 import shutil
 import zipfile
+from PyInstaller.utils.win32.winmanifest import create_application_manifest
 from importlib.util import find_spec
 
 
@@ -73,6 +74,16 @@ a = Analysis(
 
 pyz = PYZ(a.pure)
 
+# 保留 PyInstaller 的兼容性、长路径和公共控件声明。引导程序创建窗口前
+# 即声明逐显示器 DPI，避免 Windows 将 96 DPI 位图拉伸到高分屏。
+manifest = create_application_manifest().decode("utf-8")
+if "</windowsSettings>" not in manifest:
+    raise SystemExit("打包失败：PyInstaller 清单缺少 windowsSettings")
+manifest = manifest.replace("</windowsSettings>", """
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
+    </windowsSettings>""", 1)
+
 exe = EXE(
     pyz,
     a.scripts,
@@ -90,6 +101,7 @@ exe = EXE(
     upx_exclude=[],
     runtime_tmpdir=None,
     console=False,
+    manifest=manifest,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,

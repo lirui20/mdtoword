@@ -154,19 +154,35 @@ def _cell_paragraph(p, pr, fmt, size, header):
 def _table(tbl, total, default, cfg):
     rows = tbl.findall(W + "tr")
     equation = _numbered(rows)
-    if not default and not equation:
-        return 0
+    # 只改表的占用宽度，正文页边距和图片可用宽度保持不变。
+    limit = cfg.table_width(total)
+    template_table = not default and not equation
+    if template_table:
+        preferred = tbl.find(W+"tblPr/"+W+"tblW")
+        if preferred is not None:
+            unit = preferred.get(W+"type")
+            value = int(preferred.get(W+"w", "0"))
+            if unit == "pct":
+                value = round(total * value / 5000)
+            if unit in ("pct", "dxa") and 0 < value <= limit:
+                return 0  # 明确指定的窄表沿用模板
+    total = limit
     grid = tbl.findall(W + "tblGrid/" + W + "gridCol")
     if not grid or (equation and len(grid) != 3):
         return 0
     widths = _widths(grid, rows, total, equation)
     props = _props(tbl, "tblPr")
-    for tag in ("tblW", "jc", "tblInd", "tblBorders", "tblLayout", "tblCellMar"):
+    reset = ("tblW", "jc", "tblCellSpacing", "tblInd", "tblLayout")
+    if not template_table:
+        reset += ("tblBorders", "tblCellMar")
+    for tag in reset:
         for el in props.findall(W + tag):
             props.remove(el)
     child(props, "tblW", type="dxa", w=total)
     child(props, "jc", val="center")
-    if not equation:
+    child(props, "tblCellSpacing", type="dxa", w=0)
+    child(props, "tblInd", type="dxa", w=0)
+    if not equation and not template_table:
         borders = child(props, "tblBorders")
         for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
             if cfg.table == TABLES[0]:
@@ -176,9 +192,10 @@ def _table(tbl, total, default, cfg):
             else:
                 child(borders, edge, val="nil")
     child(props, "tblLayout", type="fixed")
-    margins = child(props, "tblCellMar")
-    for edge, width in zip(("top", "left", "bottom", "right"), (80, 150, 80, 150)):
-        child(margins, edge, type="dxa", w=0 if equation else width)
+    if not template_table:
+        margins = child(props, "tblCellMar")
+        for edge, width in zip(("top", "left", "bottom", "right"), (80, 150, 80, 150)):
+            child(margins, edge, type="dxa", w=0 if equation else width)
     for look in props.findall(W + "tblLook"):
         props.remove(look)
         props.append(look)
@@ -199,6 +216,9 @@ def _table(tbl, total, default, cfg):
             tcw = child(tc, "tcW", type="dxa", w=sum(widths[index:end]))
             tc.remove(tcw)
             tc.insert(0, tcw)
+            if template_table:
+                index = end
+                continue
             if not equation and cfg.table != TABLES[0]:
                 edges = child(tc, "tcBorders")
                 for side in ("top", "left", "bottom", "right"):
@@ -214,12 +234,12 @@ def _table(tbl, total, default, cfg):
                 pr = _props(p, "pPr")
                 child(pr, "spacing", before=0, after=0, line=420, lineRule="atLeast")
                 if equation:
-                    child(pr, "ind", left=0, right=0, firstLine=0)
+                    child(pr, "ind", left=0, right=0, leftChars=0, rightChars=0, firstLine=0, firstLineChars=0)
                     child(pr, "jc", val=("left", "center", "right")[index])
                 else:
                     _cell_paragraph(p, pr, formats[header], cfg.cell, header)
             index = end
-    return int(equation)
+    return int(equation or template_table)
 
 
 def _fit_images(body, limit):
@@ -297,7 +317,7 @@ def _references(body):
 
 
 def apply_layout(files, default, settings=None):
-    """自定义模板沿用自己的版心和样式，只校准编号公式。"""
+    """自定义模板沿用自己的版心和样式，校准公式与表格宽度。"""
     root = ET.fromstring(files["word/document.xml"])
     body = root.find(W + "body")
     section = child(body, "sectPr")
@@ -373,6 +393,7 @@ def apply_layout(files, default, settings=None):
         if page is not None and margins is not None:
             total = int(page.get(W+"w", PAGE_WIDTH)) - sum(
                 int(margins.get(W+k, SIDE)) for k in ("left", "right"))
+            total -= int(margins.get(W+"gutter", 0))
     count = sum(_table(tbl, total, default, cfg) for tbl in body.findall(W + "tbl"))
     if default:
         _fit_images(body, total * 635 * cfg.image // 100)

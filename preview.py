@@ -26,11 +26,18 @@ _STYLES = {
     "ul": "margin:0 0 8pt;padding-left:36pt;",
     "ol": "margin:0 0 8pt;padding-left:36pt;",
     "blockquote": _BLOCK + "border-left:2pt solid #b2c4d5;padding-left:12pt;color:#54677a;",
-    "table": "border-collapse:collapse;width:100%;margin:8pt 0;",
     "pre": "font:11pt Consolas,monospace;background-color:#f3f5f8;padding:9pt;white-space:pre-wrap;",
     "code": "font-family:Consolas,monospace;font-size:11pt;background-color:#f3f5f8;",
     "a": "color:#205e92;text-decoration:underline;",
 }
+
+
+def _table_style(permille):
+    percent = f"{permille / 10:g}%"
+    style = (f"width:{percent};mso-width-percent:{permille};"
+             "margin:8pt auto;border-collapse:collapse;table-layout:fixed;"
+             "mso-table-layout-alt:fixed;mso-table-lspace:0pt;mso-table-rspace:0pt;")
+    return percent, style
 
 
 class _PreviewParser(HTMLParser):
@@ -58,6 +65,7 @@ class _PreviewParser(HTMLParser):
         self.cfg = settings
         self.parts = []
         self.styles = dict(_STYLES)
+        self.table_percent, self.styles["table"] = _table_style(settings.table_permille)
         self.block = _BLOCK
         self.indent = _INDENT
         self.cells = []
@@ -115,6 +123,7 @@ class _PreviewParser(HTMLParser):
         if tag in self.non_body:
             self.non_body_depth += 1
         if tag == "table":
+            self.parts.append(f' width="{self.table_percent}" align="center" cellspacing="0"')
             self.tables.append("md2word-equation" in (attr.get("class") or "").split())
         style = self.styles.get(tag, "")
         if tag == "h1":
@@ -164,7 +173,7 @@ class _PreviewParser(HTMLParser):
             if tag == "td":
                 style = _TEXT + "border:none;padding:0;vertical-align:middle;"
             elif tag == "table":
-                style += "table-layout:fixed;border:none;"
+                style += "border:none;"
         if tag == "col":
             width = re.search(r"\bwidth:\s*(\d{1,3}(?:\.\d+)?%)", attr.get("style") or "")
             if width:
@@ -381,6 +390,11 @@ def word_clipboard_layout(document):
         # 与导出的 8 / 84 / 8 三列等比。Word 可能忽略 colgroup，
         # 还会为裸文本套用默认段落，因此同时指定 td 和 p 的对齐方式。
         cells = []
+        # 预览选区和整篇复制都沿用当前配置的宽度；不重复缩窄。
+        opening = match[0].split(">", 1)[0]
+        width_attr = re.search(r'\bwidth="(\d{1,3}(?:\.\d)?)%"', opening)
+        ratio = round(float(width_attr[1]) * 10) if width_attr else DEFAULT.table_permille
+        percent, style = _table_style(ratio if 0 < ratio < 1000 else DEFAULT.table_permille)
         widths = (8, 84, 8)
         for width, align, content in zip(widths, ('left', 'center', 'right'),
                                          ('&#160;', match['math'], match['number'])):
@@ -393,11 +407,9 @@ def word_clipboard_layout(document):
                 f'line-height:normal;text-align:{align};{nowrap}">{content}</p></td>')
         cols = ''.join(f'<col width="{w}%" style="width:{w}%;">' for w in widths)
         return (
-            '<table class="md2word-equation" width="100%" border="0" cellpadding="0" '
-            'cellspacing="0" style="width:100%;mso-width-percent:1000;table-layout:fixed;'
-            'mso-table-layout-alt:fixed;border-collapse:collapse;border:none;'
-            'mso-table-lspace:0pt;mso-table-rspace:0pt;mso-padding-alt:0cm 0cm 0cm 0cm;'
-            'margin:8pt 0cm;"><colgroup>' + cols + '</colgroup>'
+            f'<table class="md2word-equation" width="{percent}" align="center" border="0" '
+            f'cellpadding="0" cellspacing="0" style="{style}border:none;'
+            'mso-padding-alt:0cm 0cm 0cm 0cm;"><colgroup>' + cols + '</colgroup>'
             '<tbody><tr style="page-break-inside:avoid;">' + ''.join(cells) +
             '</tr></tbody></table>')
 

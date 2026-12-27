@@ -456,9 +456,11 @@
     shell.style.tableLayout = "fixed";
     if (widths.length) {
       const cols = document.createElement("colgroup");
+      // 使用相对列宽，选区复制到更窄的 Word 版心时也能等比缩放。
+      const total = widths.reduce((a,b)=>a+b,0) || 1;
       for (const width of widths) {
         const col = document.createElement("col");
-        col.style.width = width + "px";
+        col.style.width = (100 * width / total) + "%";
         cols.append(col);
       }
       shell.append(cols);

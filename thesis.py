@@ -92,6 +92,17 @@ class Layout:
         number = self.chapter if self.chapter_mode == CHAPTERS[1] else chapter or 1
         return str(number) + ("." if self.separator == SEPARATORS[0] else "-")
 
+    def table_width(self, body_twips):
+        """表格与编号公式都居中，两侧各留半个正文字宽。"""
+        return max(1, body_twips - 2 * round(self.size * 10))
+
+    @property
+    def table_permille(self):
+        # Word 的 HTML 粘贴以目标版心为基准，使用千分比适配不同纸张。
+        body = 11906 - sum(round(cm * 1440 / 2.54)
+                           for cm in (self.left, self.right, self.gutter))
+        return round(1000 * self.table_width(body) / body)
+
     def cell_format(self, header):
         align = self.header_align if header else self.cell_align
         style = self.header_style if header else self.cell_style

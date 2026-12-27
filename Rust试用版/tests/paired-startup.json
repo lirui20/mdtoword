@@ -1,0 +1,58 @@
+[
+  {
+    "build": "before",
+    "run": 0,
+    "launcherExit": 1399,
+    "visible": 1980,
+    "responsive": 1981
+  },
+  {
+    "build": "after",
+    "run": 0,
+    "launcherExit": 235,
+    "visible": 770,
+    "responsive": 775
+  },
+  {
+    "build": "after",
+    "run": 1,
+    "launcherExit": 80,
+    "visible": 575,
+    "responsive": 575
+  },
+  {
+    "build": "before",
+    "run": 1,
+    "launcherExit": 219,
+    "visible": 654,
+    "responsive": 654
+  },
+  {
+    "build": "before",
+    "run": 2,
+    "launcherExit": 275,
+    "visible": 780,
+    "responsive": 786
+  },
+  {
+    "build": "after",
+    "run": 2,
+    "launcherExit": 68,
+    "visible": 474,
+    "responsive": 481
+  },
+  {
+    "build": "after",
+    "run": 3,
+    "launcherExit": 85,
+    "visible": 502,
+    "responsive": 503
+  },
+  {
+    "build": "before",
+    "run": 3,
+    "launcherExit": 224,
+    "visible": 639,
+    "responsive": 643
+  }
+]

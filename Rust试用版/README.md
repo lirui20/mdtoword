@@ -4,7 +4,18 @@
 
 ## 启动
 
-双击 `dist\MDWord-Rust.exe`。不需要运行任何 YAML、构建脚本或命令。首次启动会在当前用户的临时目录下建立 MDWordRust 缓存，建议预留 300 MB 以上空间。后续启动校验并复用缓存。清理临时文件后会自动解压。
+双击 `dist\MDWord-Rust.exe`。不需要运行任何 YAML、构建脚本或命令。程序会在启动 EXE 所在目录建立 `MDWordRust-Data`。请放在有写入权限的文件夹中，为首次解压和运行预留至少 300 MB 空间。若程序所在目录不可写，启动器将报错，程序不会改用系统临时目录存放这些组件。
+
+| 相对启动 EXE 的路径 | 用途 |
+|---|---|
+| `MDWordRust-Data\runtime` | 已校验的运行组件、加载器及许可文件 |
+| `MDWordRust-Data\pandoc` | 按组件内容复用 Pandoc，更新界面无需再解压同一版本 |
+| `MDWordRust-Data\WebView2` | 应用自己的 WebView2 用户数据，包括排版设置与渲染缓存 |
+| `MDWordRust-Data\temp` | 临时文档、公式、分页及转换工作目录 |
+
+当前交付目录已预先放入 runtime 和 pandoc。首次正常启动后会生成 WebView2 和 temp。若需要在本机移动程序并保留排版设置，请先关闭程序，再一起移动 EXE 和数据文件夹。发给其他人时只发 EXE，避免附带个人设置或临时文件。清理缓存请先关闭程序。删除 runtime 和 pandoc 后再启动会自动恢复。不要直接删除 WebView2，里面保存了排版设置。
+
+首次运行会尝试从旧版在本机的应用专属 WebView2 数据目录接续排版设置。旧设置不会被删除，接续是否成功取决于旧数据是否可读和完整。旧版的 `%TEMP%\MDWordRust` 和 `%LOCALAPPDATA%\cn.mdword.rusttrial` 目录不会自动清除。Windows、Office 及系统组件自行维护的数据仍遵循它们的设置。
 
 应用包含 Pandoc 3.8.2、程序文件和 WebView2 加载组件。运行需要系统安装的 Microsoft Edge WebView2 Runtime。使用“Word 实际分页”还需要桌面版 Microsoft Word 和允许 Word 自动化的环境。正常使用无需 Python、Rust 或 Node.js。
 

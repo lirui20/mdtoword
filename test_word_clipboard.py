@@ -88,7 +88,13 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(width, 8306)
             for tbl in (table, equation):
                 grid = [int(c.get(w + "w")) for c in tbl.findall(".//{*}gridCol")]
-                self.assertEqual(sum(grid), width)
+                # 正文 12 磅，表格居中，两侧分别内收 6 磅。
+                self.assertEqual(sum(grid), width - 240)
+                props = tbl.find(w+"tblPr")
+                self.assertEqual(int(props.find(w+"tblW").get(w+"w")), sum(grid))
+                self.assertEqual(props.find(w+"jc").get(w+"val"), "center")
+                for tag in ("tblInd", "tblCellSpacing"):
+                    self.assertEqual(props.find(w+tag).get(w+"w"), "0")
                 self.assertEqual(tbl.find(".//{*}tblLayout").get(w + "type"), "fixed")
                 for row in tbl.findall(w + "tr"):
                     self.assertEqual([int(c.get(w + "w")) for c in row.findall(".//{*}tcW")], grid)
@@ -110,6 +116,28 @@ class ExportTests(unittest.TestCase):
 
 
 class ClipboardTests(unittest.TestCase):
+    def test_table_and_equation_share_inner_edges(self):
+        from dataclasses import replace
+        from thesis import DEFAULT, PRESETS
+        source = ('<p>正文示例</p><table><tbody><tr><td>测试</td><td>42</td></tr></tbody></table>'
+                  '<table><tr><td></td><td><math display="block"><mi>x</mi></math></td>'
+                  '<td>(2-4)</td></tr></table>')
+        for cfg in [*PRESETS.values(), replace(DEFAULT, size=14, left=2.5, right=2, gutter=1)]:
+            with self.subTest(preset=cfg.preset, size=cfg.size):
+                avail=11906-sum(round(cm*1440/2.54) for cm in (cfg.left,cfg.right,cfg.gutter))
+                width=avail-round(cfg.size*20)
+                fraction=round(1000*width/avail)
+                rich=app._build_cf_html(clipboard_html(source,cfg)).decode('utf8')
+                for data in (rich,preview_page(source,settings=cfg)):
+                    tables=re.findall(r'<table\b[^>]*>',data)
+                    self.assertEqual(len(tables),2)
+                    for tag in tables:
+                        self.assertIn(f'width="{fraction/10:g}%"',tag)
+                        self.assertIn(f'mso-width-percent:{fraction};',tag)
+                        self.assertIn('align="center"',tag)
+                        self.assertIn('table-layout:fixed;',tag)
+                self.assertEqual(rich.count('>(2-4)</p>'),1)
+
     def test_word_numbered_equation_clipboard(self):
         formulas = [
             r"T_1=9550\frac{P_1}{n_1}\ (\mathrm{N}\cdot\mathrm{m})\tag{2-3}",

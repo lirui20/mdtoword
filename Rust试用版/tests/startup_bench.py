@@ -18,7 +18,7 @@ def path_of(pid):
     return ''
 def measure(exe,env):
     # Only accept this run's executable path under its own temporary directory.
-    root=str(exe.parent/'MDWordRust-Data'/'runtime').lower()+'\\'
+    root=str(exe.parent).lower()+'\\'
     info=subprocess.STARTUPINFO();info.dwFlags |= subprocess.STARTF_USESHOWWINDOW;info.wShowWindow=0
     result={}
     found=[]
