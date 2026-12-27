@@ -217,3 +217,176 @@ async function actualPages(){
  }catch(e){if(token===pdfVersion){by('pdf').textContent='Word 实际分页';throw e}}
 }
 action('pdf',actualPages)
+
+const preset=by('preset'),form=by('form')
+let draft={},tab=0
+for(const name of Object.keys(config.presets))preset.add(new Option(name,name))
+function sample(){
+ if(tab!==4)return
+ const active=draft.numbering!=='保留原编号',chapter=draft.numbering==='按章编号',custom=draft.chapter_mode==='自定义章节号'
+ const prefix=chapter?(custom?draft.chapter:3)+(draft.separator.startsWith('点号')?'.':'-'):''
+ by('sample').textContent=active?'编号示例　'+[0,1,2].map(i=>'('+prefix+(draft.start+i)+')').join('　'):'关闭自动编号，保留手写编号和引用标签'
+ for(const k of ['numbering','start','chapter_mode','chapter','separator'])by('set_'+k).disabled=!active||(!chapter&&['chapter_mode','chapter','separator'].includes(k))||k==='chapter'&&!custom
+}
+function settingsTab(i){
+ tab=i
+ by('help').disabled=!config.sources[preset.selectedIndex]
+ all('#groups button').forEach((el,j)=>el.classList.toggle('active',j===i))
+ form.replaceChildren()
+ const control=(el,txt)=>{const l=document.createElement('label');l.append(el,txt);return l}
+ if(i===4){
+ const ch=document.createElement('input');ch.type='checkbox';ch.checked=draft.numbering!=='保留原编号'
+ ch.onchange=()=>{draft.numbering=ch.checked?by('set_numbering').value:'保留原编号';sample()}
+ form.append(control(ch,'公式自动编号'),document.createElement('p'))
+ }
+ const grid=document.createElement('div');grid.className='cols';form.append(grid)
+ for(const [k,label] of config.tabs[i][1]){
+ const l=document.createElement('label');l.textContent=label;l.htmlFor='set_'+k;grid.append(l)
+ const el=document.createElement(config.options[k]?'select':'input')
+ const bool=typeof defaults[k]==='boolean'
+ if(config.options[k]){
+ for(const v of config.options[k])if(k!=='numbering'||v!=='保留原编号')el.add(new Option(v,v))
+ el.value=k==='numbering'&&draft[k]==='保留原编号'?'按章编号':draft[k]
+ }else if(bool){el.type='checkbox';el.checked=draft[k]}
+ else{const [min,max,step]=config.limits[k];Object.assign(el,{type:'number',min,max,step,value:draft[k]})}
+ el.id='set_'+k
+ el.oninput=()=>{if(el.type==='number'&&!el.checkValidity())return;draft[k]=bool?el.checked:el.type==='number'?+el.value:el.value;sample()}
+ if(el.type==='number')el.onchange=()=>{if(!el.value||!el.checkValidity())el.value=draft[k]}
+ grid.append(bool?control(el,'启用'):el)
+ }
+ if(i===3){
+ const r=document.createElement('div');r.className='row'
+ r.innerHTML='图片目录<input type="text" class="grow"><button>浏览</button>';const field=r.querySelector('input');field.value=draft.resource
+ field.oninput=()=>draft.resource=field.value
+ r.querySelector('button').onclick=async()=>{const t=await api('pick',{kind:'folder'});if(t)field.value=draft.resource=t}
+ form.append(r)
+ }
+ const hint=document.createElement('div');hint.id='sample';form.append(hint)
+ const p=document.createElement('p');p.textContent=config.notes[i];form.append(p);sample()
+}
+config.tabs.forEach(([name],i)=>{const b=document.createElement('button');b.textContent=name;b.onclick=()=>settingsTab(i);by('groups').append(b)})
+action('settings',()=>{draft={...cfg};preset.value=cfg.preset;settingsTab(tab);by('layout').showModal()})
+preset.onchange=()=>{draft={...config.presets[preset.value],resource:draft.resource};settingsTab(tab)}
+action('restore',preset.onchange);action('dismiss',()=>by('layout').close())
+action('help',()=>api('help',{src:config.sources[preset.selectedIndex]}))
+action('apply',()=>{
+ if(['numbering','start','chapter_mode','chapter','separator'].some(k=>cfg[k]!==draft[k]))overrides={}
+ cfg={...draft};if(!verify)localStorage.setItem('layout-v2',JSON.stringify(cfg))
+ by('layout').close();invalidate();if(src.value.trim()&&!output)queue(25);notice('排版设置已保存')
+})
+function listDialog(title,items,fn){
+ const d=by('choices');by('choiceTitle').textContent=title;by('choiceList').replaceChildren()
+ items.forEach((v,i)=>{const b=document.createElement('button');b.textContent=v;b.onclick=()=>{d.close();fn(i)};by('choiceList').append(b)})
+ d.showModal()
+}
+action('closeChoice',()=>by('choices').close())
+action('check',()=>{
+ const errors=prepare(src.value,cfg,overrides).issues
+ if(!errors.length)return notice('未发现编号、引用或定界符问题')
+ listDialog('公式和引用检查 · '+errors.length+' 项',errors.map(x=>x.msg),i=>{
+ const j=errors[i].line-1,lines=src.value.split('\n'),start=lines.slice(0,j).join('\n').length+(j?1:0)
+ src.focus();src.setSelectionRange(start,start+lines[j].length);mark(j+1)
+ })
+})
+action('insert',()=>by('insertMenu').hidden=!by('insertMenu').hidden)
+document.addEventListener('click',e=>{if(!e.target.closest('#insert'))by('insertMenu').hidden=true})
+all('#insertMenu button').forEach((b,i)=>b.onclick=async()=>{
+ const names=[...new Set(Array.from(src.value.matchAll(/(?:\\label\{|{#)((?:eq|tbl|fig):[^}]+)\}/g),m=>m[1]))]
+ if(i===3){if(!names.length)return notice('请先插入带标签的公式、图片或表格',true)
+ listDialog('选择引用目标',names,k=>insert((names[k].startsWith('eq:')?'\\eqref{':'\\ref{')+names[k]+'}'));return}
+ let j=1;const prefix=['eq:','tbl:','fig:'][i];while(names.includes(prefix+j))j++
+ const key=prefix+j
+ let v=i===0?'$$E=mc^2\\label{'+key+'}$$':'| 参数 | 数值 |\n| --- | ---: |\n| 转速 | 1450 |\n\n: 参数表 {#'+key+'}'
+ if(i===2){const p=await api('pick',{kind:'image'});if(!p)return;v='!['+p.split('\\').pop().replace(/\.[^.]+$/,'').replace(/[[\]]/g,'')+'](<'+p.replaceAll('\\','/')+'>){#'+key+'}'}
+ insert('\n\n'+v+'\n\n')
+})
+let files=[],doneFiles=[]
+function fileTable(){
+ by('emptyList').hidden=files.length>0
+ by('files').innerHTML=files.map((f,i)=>'<tr><td><input type="checkbox" data-i="'+i+'" '+(f.checked?'checked':'')+'></td><td>'+quote(f.name)+'<br><small>'+quote(f.folder)+'</small></td><td>'+quote(f.status||'等待转换')+'</td></tr>').join('')
+ buttons()
+}
+by('files').onchange=e=>files[+e.target.dataset.i].checked=e.target.checked
+by('all').onchange=e=>{files.forEach(x=>x.checked=e.target.checked);fileTable()}
+async function addPaths(paths){
+ if(!paths?.length)return
+ const rows=await api('files',{paths,recursive:by('recursive').checked})
+ const seen=new Set(files.map(x=>x.src.toLowerCase()))
+ for(const row of rows)if(!seen.has(row.src.toLowerCase())){files.push(row);seen.add(row.src.toLowerCase())}
+ fileTable();showTab(true)
+}
+action('add',async()=>addPaths(await api('pick',{kind:'files'})))
+action('addDir',async()=>{const p=await api('pick',{kind:'folder'});if(p)await addPaths([p])})
+action('remove',()=>{files=files.filter(f=>!f.checked);by('all').checked=false;fileTable()})
+action('removeAll',()=>{files=[];fileTable();by('all').checked=false;by('log').textContent='等待添加任务';by('progress').value=0})
+action('chooseDir',async()=>{const d=await api('pick',{kind:'folder'});if(d){by('dir').value=d;by('same').checked=false}})
+action('chooseWord',async()=>{const d=await api('pick',{kind:'word'});if(d){by('template').value=d;by('template').dispatchEvent(new Event('change'))}})
+action('open',()=>api('open',{src:by('same').checked?files[0]?.folder:by('dir').value}))
+for(const id of ['math','format','toc','extra','template'])by(id).onchange=()=>{invalidate();if(!output&&src.value.trim())queue(150)}
+function batchOutput(value){
+ output=value;linked=false;mark(0);invalidate();showTab(false)
+}
+async function readOutput(i){
+ const f=doneFiles[i];if(!f)return
+ batchOutput({doc:f.dst});const ver=version
+ statusBar.textContent='读取 Word…'
+ const html=await api('convert',{mode:'read',src:f.dst,cfg})
+ if(await mount(formatted(html,cfg),{},ver,false))statusBar.textContent='Word 文档 · '+(i+1)+' / '+doneFiles.length
+}
+by('outputFiles').onchange=e=>readOutput(e.target.selectedIndex).catch(failure)
+async function batch(retry=false){
+ const items=files.filter(f=>!retry||f.failed)
+ if(!items.length)throw Error('请先添加文件')
+ const plan=await api('plan',{items:files,same:by('same').checked,tree:by('tree').checked,dir:by('dir').value,overwrite:by('overwrite').checked})
+ if(!retry){doneFiles=[];by('log').textContent=''}
+ by('progress').max=items.length;by('progress').value=0
+ let ok=0,fail=0,skip=0
+ for(const f of items){
+ const idx=files.indexOf(f),target=retry&&f.target?f.target:plan[idx];f.target=target
+ f.failed=false;f.status='转换中…';fileTable()
+ try{
+ if(target.skip){f.status='已跳过';skip++}
+ else{
+ const source=await api('read',f)
+ const {args}=build(source,'docx',f.folder,{})
+ f.dst=await api('convert',{...args,...target});f.status='成功';doneFiles.push(f);ok++
+ }
+ }catch(e){f.failed=true;f.status='失败';fail++;by('log').textContent+='\n'+String(e)}
+ by('log').textContent+='\n'+f.status+'　'+f.name+' → '+target.dst;by('log').scrollTop=by('log').scrollHeight
+ by('progress').value++;fileTable()
+ }
+ if(doneFiles.length){
+ const list=by('outputFiles');list.replaceChildren(...doneFiles.map((x,i)=>new Option(x.dst.split('\\').pop(),i)));list.hidden=doneFiles.length<2
+ await readOutput(0)
+ }
+ notice('成功 '+ok+'　跳过 '+skip+'　失败 '+fail,fail>0)
+ return {ok,fail,skip}
+}
+action('run',()=>job(()=>batch()));action('retry',()=>job(()=>batch(true)))
+async function merge(){
+ const items=files.some(f=>f.checked)?files.filter(f=>f.checked):files
+ if(!items.length)throw Error('请先添加文件')
+ const texts=[]
+ for(const f of items){
+ const raw=await api('read',f)
+ texts.push(raw.replace(/(!\[[^\]]*\]\()<?([^>)]+)>?(\))/g,(m,x,p,end)=>/^(?:[a-z]+:|[\\/])/i.test(p)?m:x+'<'+f.folder.replaceAll('\\','/')+'/'+p+'>'+end))
+ }
+ const text=texts.join('\n\n')
+ const html=formatted(await api('convert',build(text,'html','',{}).args),cfg)
+ await copy(html);batchOutput({text});by('outputFiles').hidden=true
+ await mount(html,{},version,false);statusBar.textContent='已合并并复制';notice('转换成功，已复制到剪贴板')
+}
+action('merge',()=>job(merge))
+async function start(){
+ const info=await api('init')
+ verify=info.verify
+ if(!verify)try{cfg={...defaults,...JSON.parse(localStorage.getItem('layout-v2')||'{}')}}catch{}
+ highlight();buttons()
+ window.__TAURI__.event.listen('tauri://drag-drop',e=>{if(!locked)addPaths(e.payload.paths).catch(failure)}).catch(()=>{})
+ await window.__TAURI__.core.invoke('ready',{report:''})
+ if(verify)await runTests(info)
+}
+window.addEventListener('DOMContentLoaded',()=>start().catch(async e=>{
+ await window.__TAURI__.core.invoke('ready',{report:verify?JSON.stringify({error:String(e),stack:e.stack}):''})
+ failure(e)
+}))
