@@ -5,7 +5,7 @@ from thesis import (PRESETS, SOURCES, OPTIONS, LIMITS, NUMBERS, CHAPTERS, Layout
 
 TABS = (
     ("正文和标题", (
-        ("font", "中文字体"), ("latin", "英文字体"), ("size", "正文字号"), ("indent", "首行缩进 / 字符"),
+        ("font", "中文字体"), ("latin", "英文和数字"), ("size", "正文字号"), ("indent", "首行缩进 / 字符"),
         ("body_align", "正文对齐"), ("after", "段后 / 磅"),
         ("line", "行距 / 磅"), ("fixed", "固定行距"),
         ("heading", "标题字体"), ("h1", "一级标题字号"), ("h2", "二级标题字号"), ("h3", "三级标题字号"),
@@ -141,7 +141,7 @@ class LayoutDialog(wx.Dialog):
             tab.SetSizer(box)
             self.book.AddPage(tab, title)
         root.Add(self.book, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 16)
-        self.hint = wx.StaticText(self, label="预设仅针对正文。学院要求以最新通知为准。外部 DOCX 参考样式优先。")
+        self.hint = wx.StaticText(self, label="外部 DOCX 参考样式优先。")
         self.hint.SetForegroundColour("#445E81")
         root.Add(self.hint, 0, wx.ALL, 16)
         actions = wx.BoxSizer(wx.HORIZONTAL)
@@ -195,6 +195,8 @@ class LayoutDialog(wx.Dialog):
         self.auto.SetValue(value.numbering != NUMBERS[0])
         self.presets.SetStringSelection(value.preset)
         self.source.Enable(bool(SOURCES[self.presets.Selection]))
+        self.hint.SetLabel("2019 手册预设采用居中章标题、三线表和按章编号。外部 DOCX 参考样式优先。"
+                           if value.handbook else "英文和数字的字体同时用于标题和正文。外部 DOCX 参考样式优先。")
         for name, widget in self.fields.items():
             val = getattr(value, name)
             if name == "numbering" and val == NUMBERS[0]:

@@ -26,6 +26,11 @@ CELL_ALIGN = ALIGN + ("跟随 Markdown",)
 VERTICAL = ("居中", "靠上", "靠下")
 TEXT_STYLES = ("常规", "加粗", "斜体", "加粗斜体")
 INHERIT = "跟随正文"
+DESIGN_2019 = "本科毕业设计（论文）· 2019 手册"
+
+
+def note_paragraph(text):
+    return re.match(r"^(?:式中(?:[：:，,、\s]|$)|(?:图中|表中)?数据来源[：:])", text.lstrip())
 
 
 @dataclass(frozen=True)
@@ -94,7 +99,13 @@ class Layout:
         return self.preset != "默认文档"
 
     @property
+    def handbook(self):
+        return self.preset == DESIGN_2019
+
+    @property
     def gap(self):
+        if self.handbook:
+            return ((self.line / 2, self.line / 2),) * 3
         if "研究生" in self.preset:
             return ((30, 36), (18, 24), (12, 15))
         return ((12, 6),) * 3
@@ -133,9 +144,11 @@ PRESETS = {p.preset: p for p in (
     replace(BASE, preset="南昌航空大学 · 研究生 2025（正文参考）", table=TABLES[1], separator=SEPARATORS[1]),
     replace(BASE, preset="南昌航空大学 · 继续教育本科 2023（正文参考）",
             line=22, left=2.5, right=2.5, gutter=1, caption_chapters=False, numbering=NUMBERS[1]),
+    replace(BASE, preset=DESIGN_2019, heading="宋体", h1=15, h2=14, h3=12,
+            line=22, left=2.5, right=2.5, table=TABLES[1], header_style=TEXT_STYLES[0]),
 )}
 SOURCES = ("", "", "https://yjs.nchu.edu.cn/xzzq1/xszq/content_181758",
-           "https://jxjy.nchu.edu.cn/xljydt/content_150469")
+           "https://jxjy.nchu.edu.cn/xljydt/content_150469", "")
 OPTIONS = dict(font=FONTS, heading=FONTS, latin=LATIN, body_align=tuple(BODY_ALIGN),
                cell_font=(INHERIT, *FONTS), cell_latin=(INHERIT, *LATIN),
                header_align=CELL_ALIGN, cell_align=CELL_ALIGN, cell_vertical=VERTICAL,
@@ -324,7 +337,7 @@ def prepare(text, layout, *, docx=False, equations=None):
         raw = m[0]
         if m["head"]:
             heading = raw.lstrip("# \t")
-            if heading in ("摘要", "目录", "致谢", "参考文献", "附录", "Abstract"):
+            if "".join(heading.split()) in ("摘要", "目录", "致谢", "参考文献", "附录", "Abstract"):
                 continue
             chapter = chapter_number(heading, chapter)
             if layout.caption_chapters:
@@ -383,14 +396,16 @@ def prepare(text, layout, *, docx=False, equations=None):
             if not layout.figures and not names:
                 continue
             counts[kind] += 1
-            prefix = f"{chapter or 1}-" if layout.caption_chapters else ""
+            separator = "." if layout.handbook else "-"
+            prefix = f"{chapter or 1}{separator}" if layout.caption_chapters else ""
             number = prefix + str(counts[kind])
             title = m["alt"] if kind == "fig" else re.sub(r"^ *(?:Table)?:\s*", "", raw)
             title = CAPLABEL.sub("", title).strip()
             label = "图" if kind == "fig" else "表"
             existing = re.match(label + r"\s*\d+(?:[-.]\d+)*", title)
             value = existing[0] if existing else label + number
-            caption = title if existing else (value + "  " + title).rstrip()
+            space = "\u3000" if layout.handbook else "  "
+            caption = title if existing else (value + space + title).rstrip()
             if kind == "fig":
                 out = "![" + caption + CAPLABEL.sub("", raw[raw.index("]"):])
             else:
