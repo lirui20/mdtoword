@@ -108,41 +108,104 @@ function detectWordLayout(parts){
   for(const item of map.values())if(!winner||winner.weight<item.weight)winner=item
   return winner?.style
  }
+ function readRuns(p,style){
+  const runs=new Map()
+  let text=''
+  for(const r of p.getElementsByTagNameNS(p.namespaceURI,'r')){
+   const rp=child(r,'rPr')
+   if(child(rp,'vanish')&&yes(val(rp,'vanish')))continue
+   let content=''
+   for(const t of r.children)if(t.localName==='t')content+=t.textContent
+   if(!content.trim())continue
+   text+=content
+   const value={...style,...resolve(val(rp,'rStyle'))}
+   run(value,rp)
+   vote(runs,value,content.trim().length)
+  }
+  const value=best(runs)
+  return {value,text:text.trim()}
+ }
  const samples=Array.from({length:7},()=>new Map()),inferred=samples.map(()=>new Map()),fallback=[]
+ const captions=[new Map(),new Map()],captionDefaults=[],images=new Map(),tables=new Map()
+ let commonCaption
+ function captionKind(name){
+  const key=name.replace(/[\s_\-]/g,'')
+  if(/^(?:imagecaption|figurecaption|captionfigure|图[题注名]|插图题注|题注图)/i.test(key))return 0
+  if(/^(?:tablecaption|captiontable|表[题注名]|表格题注|题注表)/i.test(key))return 1
+ }
  for(const [id,st] of defs){
   if(attr(st,'type')!=='paragraph')continue
-  const style=resolve(id),level=style.outline+1
-  if(id===normal)fallback[0]={...base,...style}
-  else if(level>=1&&level<=6&&(!fallback[level]||/^(heading|标题|標題)\s*\d$/i.test(val(st,'name'))))
+  const style=resolve(id),level=style.outline+1,name=val(st,'name')||id
+  const kind=captionKind(id)??captionKind(name)
+  if(kind!==undefined)captionDefaults[kind]={...base,...style}
+  else if(/^(?:caption|题注)$/i.test(name))commonCaption={...base,...style}
+  else if(id===normal)fallback[0]={...base,...style}
+  else if(level>=1&&level<=6&&(!fallback[level]||/^(heading|标题|標題)\s*\d$/i.test(name)))
    fallback[level]={...base,...style}
+ }
+ const descendants=(node,tag)=>node.getElementsByTagNameNS(node.namespaceURI,tag)
+ const hasPicture=p=>p?.localName==='p'&&(descendants(p,'drawing').length||descendants(p,'pict').length)
+ function identifyCaption(p,id,name,text){
+  const type=captionKind(id)??captionKind(name)
+  if(type!==undefined)return type
+  const fields=[...descendants(p,'instrText')].map(n=>n.textContent).join('')+' '+
+   [...descendants(p,'fldSimple')].map(n=>attr(n,'instr')).join(' ')
+  const seq=/\bSEQ\s+"?(图|表|Figure\b|Table\b|Fig\b)/i.exec(fields)
+  if(seq)return /^(图|fig)/i.test(seq[1])?0:1
+  const generic=/^(?:caption|题注)/i.test(name)
+  const label=/^(图|表|Figure|Fig\.?|Table)\s*([0-9０-９一二三四五六七八九十]+(?:[-.．－–—][0-9０-９]+)*)/i.exec(text)
+  if(label&&(generic||text.length<160&&!/[。！？；]$/.test(text)&&!/^(所示|显示|给出|说明|列出|为|中|是|可知)/.test(text.slice(label[0].length).trim())))
+   return /^(图|fig)/i.test(label[1])?0:1
+  if(generic){
+   if(/^图|^fig/i.test(text))return 0
+   if(/^表|^table/i.test(text))return 1
+   if(p.nextElementSibling?.localName==='tbl')return 1
+   if(hasPicture(p.previousElementSibling)||hasPicture(p.nextElementSibling))return 0
+   if(p.previousElementSibling?.localName==='tbl')return 1
+  }
+ }
+ const sections=[]
+ let sectionWeight=0
+ function endSection(sec){
+  if(!sec)return
+  const mar=child(sec,'pgMar'),values={}
+  for(const k of ['top','bottom','left','right','gutter']){
+   const twips=Number(attr(mar,k))
+   if(!Number.isFinite(twips))continue
+   const cm=twips*2.54/1440,short=Number(cm.toFixed(2))
+   const v=Math.round(short*1440/2.54)===twips?short:Number(cm.toFixed(3))
+   const [min,max]=config.limits[k]
+   if(v>=min&&v<=max)values[k]=v
+  }
+  const grid=child(sec,'docGrid')
+  const gridPitch=['lines','linesAndChars','snapToChars'].includes(attr(grid,'type'))?Number(attr(grid,'linePitch')):undefined
+  sections.push({values,gridPitch,weight:sectionWeight})
+  sectionWeight=0
  }
  function scan(container){
   for(const p of container.children){
    if(['sdt','sdtContent','customXml','ins'].includes(p.localName)){scan(p);continue}
+   if(p.localName==='sectPr'){endSection(p);continue}
+   if(p.localName==='tbl'){
+    const result=readWordTable(p,{child,attr,val,yes,defs,resolve,base,normal,paragraph,run,readRuns,vote,best})
+    if(result){vote(tables,result,1);sectionWeight+=30}
+    continue
+   }
    if(p.localName!=='p')continue
    const pr=child(p,'pPr'),id=val(pr,'pStyle')||normal,name=val(defs.get(id),'name')||id
-   if(/^(?:toc|目录|caption|题注|页眉|页脚|header|footer|title$|subtitle$|副标题|文档标题)/i.test(name))continue
+   sectionWeight+=Math.min(p.textContent.trim().length,500)
+   endSection(child(pr,'sectPr'))
+   if(/^(?:toc|目录|页眉|页脚|header|footer|title$|subtitle$|副标题|文档标题)/i.test(name))continue
    const style={...base,...resolve(id)}
    paragraph(style,pr)
-   if(style.outline>=6&&style.outline<9)continue
+   if(hasPicture(p)&&config.options.align.includes(style.align))vote(images,style.align,1)
+   const {value,text:title}=readRuns(p,style)
+   if(!value)continue
+   const kind=identifyCaption(p,id,name,title)
+   if(kind!==undefined){vote(captions[kind],value,1);continue}
+   if(/^(?:caption|题注)/i.test(name)||style.outline>=6&&style.outline<9)continue
    const level=style.outline>=0&&style.outline<6?style.outline+1:0
    if(!level&&child(pr,'numPr'))continue
-   const runs=new Map()
-   let text=''
-   for(const r of p.getElementsByTagNameNS(p.namespaceURI,'r')){
-    const rp=child(r,'rPr')
-    if(child(rp,'vanish')&&yes(val(rp,'vanish')))continue
-    let content=''
-    for(const t of r.children)if(t.localName==='t')content+=t.textContent
-    if(!content.trim())continue
-    text+=content
-    const value={...style,...resolve(val(rp,'rStyle'))}
-    run(value,rp)
-    vote(runs,value,content.trim().length)
-   }
-   const value=best(runs)
-   if(!value)continue
-   const title=text.trim()
    if(!level&&title.length<=70&&!/[。！？；，,;]$/.test(title)){
     const section=/^第[一二三四五六七八九十百零〇两\d]+([章节篇])/.exec(title)
     const numbered=/^(\d+(?:[.．]\d+){0,5})(?:[.．、\s]+|(?=[\u4e00-\u9fff]))/.exec(title)
@@ -159,9 +222,94 @@ function detectWordLayout(parts){
   const style=explicit||guessed||fallback[i]
   return {style,source:explicit?'实际段落':guessed?'推测标题':style?'文档样式':'沿用当前'}
  })
- if(!result.some(row=>row.style))throw Error('未找到正文或标题格式，请选择包含文字或段落样式的 Word 文档')
- const grid=child(child(body,'sectPr'),'docGrid')
- if(['lines','linesAndChars','snapToChars'].includes(attr(grid,'type')))
-  result[0].gridPitch=Number(attr(grid,'linePitch'))
- return result
+ const page=sections.slice().sort((a,b)=>b.weight-a.weight).find(x=>Object.keys(x.values).length)||sections[0]
+ const table=best(tables)
+ const labels=captions.map((map,i)=>{
+  const actual=best(map),style=actual||captionDefaults[i]||commonCaption
+  return {style,source:actual?'实际题注':style?'文档样式':'沿用当前'}
+ })
+ if(!result.some(row=>row.style)&&!table&&!labels.some(x=>x.style)&&!Object.keys(page?.values||{}).length)
+  throw Error('未找到可用的排版信息，请选择包含正文、表格或样式的 Word 文档')
+ return {text:result,captions:labels,table,page,sections:sections.length,imageAlign:best(images)}
+}
+
+// Resolve a representative first row and data row. The document can contain
+// border overrides on individual cells as well as conditional table styles.
+function readWordTable(table,{child,attr,val,yes,defs,resolve,base,normal,paragraph,run,readRuns,vote,best}){
+ const children=(x,tag)=>Array.from(x.children).filter(n=>n.localName===tag)
+ const rows=children(table,'tr')
+ if(!rows.length)return null
+ const first=children(rows[0],'tc')
+ if(rows.length===1&&first.length===3&&!first[0].textContent.trim()&&
+    (first[1].getElementsByTagNameNS('*','oMath').length||/^\s*\(.+\)\s*$/.test(first[2].textContent)))return null
+ const pr=child(table,'tblPr'),id=val(pr,'tblStyle')
+ const chain=[]
+ for(let st=defs.get(id);st&&chain.length<24&&!chain.includes(st);st=defs.get(val(st,'basedOn')))chain.unshift(st)
+ const look=child(pr,'tblLook')
+ const firstRow=attr(look,'firstRow')!==undefined?yes(attr(look,'firstRow')):!look||!!(parseInt(attr(look),16)&32)
+ const edges={}
+ function borders(target,node){
+  if(!node)return
+  for(const side of node.children){
+   const k=({start:'left',end:'right'})[side.localName]||side.localName
+   const width=Number(attr(side,'sz'))/8,color=attr(side,'color')
+   target[k]=['none','nil','0'].includes(attr(side))||width===0?false:{
+    width:width>=.25&&width<=12?width:.5,color:/^[a-f0-9]{6}$/i.test(color)?'#'+color:'#000000'
+   }
+  }
+ }
+ for(const st of chain)borders(edges,child(child(st,'tblPr'),'tblBorders'))
+ borders(edges,child(pr,'tblBorders'))
+ const samples=[new Map(),new Map()]
+ let top=false,bottom=false,separator=false,vertical=false,inner=false,cellBorders=false
+ function cellProps(style,props){
+  const vertical=val(props,'vAlign')
+  if(vertical)style.vertical=vertical==='center'?'居中':vertical==='bottom'?'靠下':'靠上'
+  const fill=attr(child(props,'shd'),'fill')
+  if(fill!==undefined)style.fill=/^[a-f0-9]{6}$/i.test(fill)?'#'+fill:''
+ }
+ for(const [i,row] of rows.entries()){
+  const header=child(child(row,'trPr'),'tblHeader')
+  const head=header?yes(attr(header)):i===0&&rows.length>1
+  const format={vertical:'靠上',fill:''},overrides={}
+  for(const st of chain){
+   paragraph(format,child(st,'pPr'));run(format,child(st,'rPr'));cellProps(format,child(st,'tcPr'))
+   for(const conditional of children(st,'tblStylePr')){
+    const type=attr(conditional,'type')
+    if(type!=='wholeTable'&&!(type==='firstRow'&&head&&firstRow))continue
+    paragraph(format,child(conditional,'pPr'));run(format,child(conditional,'rPr'))
+    const tc=child(conditional,'tcPr')
+    cellProps(format,tc);borders(overrides,child(tc,'tcBorders'))
+   }
+  }
+  const cells=children(row,'tc')
+  for(const [j,cell] of cells.entries()){
+   const tc=child(cell,'tcPr'),style={...base,...resolve(normal),...format},lines={...overrides}
+   cellProps(style,tc)
+   borders(lines,child(tc,'tcBorders'))
+   if(Object.keys(lines).length)cellBorders=true
+   const up=lines.top??(i===0?edges.top:edges.insideH)
+   const down=lines.bottom??(i===rows.length-1?edges.bottom:edges.insideH)
+   if(i===0&&up)top=up
+   if(i===rows.length-1&&down)bottom=down
+   if(i===0&&down&&rows.length>1)separator=down
+   if(i===1&&up&&!separator)separator=up
+   if((i>1&&up)||(i>0&&i<rows.length-1&&down))inner=true
+   if((lines.left??(j?edges.insideV:edges.left))||(lines.right??(j===cells.length-1?edges.right:edges.insideV)))vertical=true
+   for(const p of children(cell,'p')){
+    const pp=child(p,'pPr'),pid=val(pp,'pStyle')
+    const current={...style,...(pid&&pid!==normal?resolve(pid):{})}
+    paragraph(current,pp)
+    const {value}=readRuns(p,current)
+    if(value)vote(samples[head?0:1],value,1)
+   }
+  }
+ }
+ const header=best(samples[0]),body=best(samples[1])
+ const namedGrid=!Object.keys(edges).length&&!cellBorders&&/table\s*grid|网格型|表格网格/i.test((id||'')+' '+(val(defs.get(id),'name')||''))
+ const kind=vertical||inner||namedGrid?'普通网格':top&&bottom&&separator?'三线表':top||bottom||separator?'普通网格':'无边框'
+ const outer=top||bottom||edges.left||edges.right
+ const inside=separator||edges.insideH||edges.insideV||outer
+ const lines=kind!=='无边框'&&outer&&inside?{kind,outer,inside}:null
+ return {kind,header,body,lines}
 }

@@ -379,7 +379,7 @@ $$a=1\quad b=2\qquad c=\frac{3}{4}$$`
    styles:'<w:styles xmlns:w="urn:w"><w:style w:type="paragraph" w:default="1" w:styleId="a"><w:rPr><w:rFonts w:eastAsiaTheme="minorEastAsia" w:asciiTheme="minorHAnsi"/><w:sz w:val="24"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="xy"><w:basedOn w:val="a"/><w:name w:val="标题 1"/><w:pPr><w:spacing w:beforeLines="50"/><w:ind w:firstLineChars="200"/></w:pPr></w:style></w:styles>',
    theme:'<a:theme xmlns:a="urn:a"><a:minorFont><a:latin typeface="Cambria"/><a:font script="Hans" typeface="仿宋"/></a:minorFont></a:theme>'
   }
-  const rows=detectWordLayout(parts),h=rows[1].style
+  const rows=detectWordLayout(parts).text,h=rows[1].style
   assert(h.size===16&&h.font==='仿宋'&&h.latin==='Cambria'&&h.before===.5&&h.beforeUnit==='line')
   assert(h.indent===2&&h.indentUnit==='char'&&rows[2].source==='推测标题')
   assert(rows[3].source==='沿用当前'&&rows[0].style.size===12)
@@ -392,7 +392,7 @@ $$a=1\quad b=2\qquad c=\frac{3}{4}$$`
    const data=wordTemplateData(await api('word_layout',{src:dest}),'测试排版.docx',draft)
    assert(data.value.textStyles[1].beforeUnit==='line'&&data.value.textStyles[1].before===.5)
    editTemplate('word',data)
-   assert(by('wordSummary').querySelectorAll('tbody tr').length===7)
+   assert(by('wordSummary').querySelectorAll('tbody tr').length===11)
    by('presetConfirm').click()
    assert(draftName==='测试排版'&&all('.styleLevels button').length===7)
    draft.gridPitch=312
@@ -407,11 +407,56 @@ $$a=1\quad b=2\qquad c=\frac{3}{4}$$`
    assert(html.includes('13.5pt')&&html.includes('楷体')&&html.includes('margin-bottom:8pt')&&html.includes('150.000%'))
    const raw='# 标题\n\n正文示例。\n\n###### 第六级'
    const src=await api('convert',{...build(raw,'docx').args,cfg:layout,dst:dir+'导入模板回读.docx',overwrite:true})
-   const rows=detectWordLayout(await api('word_layout',{src}))
+   const {text:rows,page}=detectWordLayout(await api('word_layout',{src}))
    const h=rows[6].style,b=rows[0].style
    assert(h.font==='楷体'&&h.latin==='Cambria'&&h.size===13.5&&h.after===8&&h.afterUnit==='pt'&&!h.bold,JSON.stringify(h))
-   assert(rows[0].gridPitch===312&&b.before===3&&b.line===1.5&&b.lineRule==='auto',JSON.stringify(b))
+   assert(page.gridPitch===312&&b.before===3&&b.line===1.5&&b.lineRule==='auto',JSON.stringify(b))
    assert(JSON.stringify(cfg)===before)
+  }finally{by('presetDialog').close();by('layout').close()}
+ })
+ await test('多节页边距、表格样式继承和自动题注域',()=>{
+  const parts={
+   document:'<w:document xmlns:w="urn:w"><w:body><w:p><w:pPr><w:sectPr><w:pgMar w:top="800"/></w:sectPr></w:pPr><w:r><w:t>封面</w:t></w:r></w:p>'+
+    '<w:p><w:r><w:t>普通正文。图 1 显示结果。</w:t></w:r></w:p>'+
+    '<w:p><w:r><w:instrText> SEQ Figure </w:instrText><w:rPr><w:sz w:val="21"/></w:rPr><w:t>示例图片</w:t></w:r></w:p>'+
+    '<w:p><w:fldSimple w:instr=" SEQ 表 "><w:r><w:rPr><w:sz w:val="26"/></w:rPr><w:t>样本统计</w:t></w:r></w:fldSimple></w:p>'+
+    '<w:tbl><w:tblPr><w:tblStyle w:val="derived"/></w:tblPr><w:tr><w:tc><w:p><w:r><w:t>列</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:r><w:t>值</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'+
+    '<w:sectPr><w:pgMar w:top="1440" w:left="1800" w:gutter="144"/></w:sectPr></w:body></w:document>',
+   styles:'<w:styles xmlns:w="urn:w"><w:style w:type="table" w:styleId="grid"><w:tblPr><w:tblBorders><w:insideV w:val="single"/><w:left w:val="single"/></w:tblBorders></w:tblPr></w:style><w:style w:type="table" w:styleId="derived"><w:basedOn w:val="grid"/><w:tblStylePr w:type="firstRow"><w:rPr><w:b/></w:rPr><w:tcPr><w:shd w:fill="D3E1FF"/></w:tcPr></w:tblStylePr></w:style></w:styles>'
+  }
+  const info=detectWordLayout(parts),c=styleFromWord(info,defaults)
+  assert(info.sections===2&&c.top===2.54&&c.left===3.175&&c.gutter===.254)
+  assert(c.captionStyles[0].size===10.5&&c.captionStyles[1].size===13)
+  assert(c.table==='普通网格'&&c.tableStyles[0].bold&&c.tableStyles[0].fill==='#D3E1FF'&&!c.tableStyles[1].bold)
+  const blank=detectWordLayout({...parts,styles:null})
+  assert(blank.table.kind==='无边框')
+ })
+ await test('三线表、图题表题独立编辑、JSON 和 DOCX 往返',async()=>{
+  const original=JSON.stringify(cfg)
+  try{
+   await run('settings')
+   const data=wordTemplateData(await api('word_layout',{src:dest}),'图表模板.docx',draft)
+   assert(data.value.table==='三线表'&&data.value.left===2.5&&data.hasTable)
+   assert(data.value.tableLines.outer.width===1.5&&data.value.tableLines.inside.width===.75)
+   editTemplate('word',data);by('presetConfirm').click()
+   settingsTab(1)
+   write(by('style_font'),'黑体');write(by('style_size'),'13');write(by('cellFill'),'#d3e1ff')
+   all('.styleLevels button')[1].click()
+   write(by('style_font'),'仿宋');write(by('style_size'),'10');write(by('style_vertical'),'靠下')
+   settingsTab(4)
+   all('.styleLevels button')[1].click()
+   write(by('style_font'),'楷体');write(by('style_size'),'10.5')
+   all('.styleLevels button')[2].click()
+   write(by('style_font'),'微软雅黑');write(by('style_size'),'12');write(by('style_align'),'左对齐')
+   const layout=importedLayout(JSON.parse(JSON.stringify(templateData(draftName,draft))))
+   const html=await clipboardHtml(formatted('<figure><figcaption>图 1</figcaption></figure><table><caption>表 1</caption><tr><th>标题</th></tr><tr><td>数据</td></tr></table>',layout))
+   assert(html.includes('楷体')&&html.includes('微软雅黑')&&html.includes('仿宋')&&html.includes('#d3e1ff'))
+   const src=await api('convert',{...build(sample,'docx').args,cfg:layout,dst:dir+'图表模板回读.docx',overwrite:true})
+   const {table,captions}=detectWordLayout(await api('word_layout',{src}))
+   assert(table.kind==='三线表'&&table.header.font==='黑体'&&table.header.size===13&&table.body.size===10&&table.body.vertical==='靠下',JSON.stringify(table))
+   assert(table.lines.outer.width===1.5&&table.lines.inside.width===.75)
+   assert(captions[0].style.font==='楷体'&&captions[1].style.font==='微软雅黑'&&captions[1].style.align==='左对齐',JSON.stringify(captions))
+   assert(JSON.stringify(cfg)===original)
   }finally{by('presetDialog').close();by('layout').close()}
  })
  await test('缺图保护、输出参数校验',async()=>{

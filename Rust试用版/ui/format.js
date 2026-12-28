@@ -73,12 +73,15 @@ function sanitize(root,c){
 }
 function formatTables(root,c,book){
  const three=c.table==='三线表',grid=c.table==='普通网格'
+ const lines=c.tableLines?.kind===c.table?c.tableLines:null
+ const stroke=line=>line.width+'pt solid '+line.color
+ const outer=lines?stroke(lines.outer):'1.5pt solid #000'
  const latin=c.cell_latin==='跟随正文'?c.latin:c.cell_latin,cn=c.cell_font==='跟随正文'?c.font:c.cell_font
  for(const table of all('table',root)){
   const cells=table.rows[0]?.cells
   const eq=table.rows.length===1&&cells?.length===3&&!cells[0].textContent.trim()&&cells[1].querySelector('math[display=block]')&&/^\([^)]+\)$/.test(cells[2].textContent.trim())
   table.setAttribute('width','100%');table.setAttribute('align','center');table.setAttribute('cellspacing','0')
-  paint(table,config.tableStyle+(eq?'border:none;'+(book?'font-size:10.5pt;':''):three?'border-top:1.5pt solid #000;border-bottom:1.5pt solid #000;':''))
+  paint(table,config.tableStyle+(eq?'border:none;'+(book?'font-size:10.5pt;':''):three?'border-top:'+outer+';border-bottom:'+outer+';':grid&&lines?'border:'+outer+';':''))
   if(eq){
    table.className='md2word-equation'
    all('col',table).forEach((col,i)=>col.style.width=[8,84,8][i]+'%')
@@ -95,12 +98,15 @@ function formatTables(root,c,book){
   for(const cell of all('th,td',table)){
    if(cell.closest('table')!==table)continue
    const head=cell.localName==='th',style=head?c.header_style:c.cell_style
-   const ha=head?c.header_align:c.cell_align,va=({'靠上':'top','靠下':'bottom'}[c.cell_vertical]||'middle')
+   const row=c.tableStyles?.[head?0:1]
+   const ha=row?.align||(head?c.header_align:c.cell_align),va=({'靠上':'top','靠下':'bottom'}[row?.vertical||c.cell_vertical]||'middle')
    const a=ha==='跟随 Markdown'?cell.getAttribute('align')||(head?'center':'left'):alignCSS(ha)
-   const common=textFace(latin,cn,c.cell)+'font-weight:'+(style.includes('加粗')?'bold':'normal')+';font-style:'+(style.includes('斜体')?'italic':'normal')+';text-align:'+a+';'+(book?'line-height:normal;':'')+'text-indent:0;'
-   paint(cell,common+'vertical-align:'+va+';padding:4pt '+(three?3:7.5)+'pt;'+(grid?'border:solid #b8c3cf .75pt;':three&&head?'border-bottom:.75pt solid #000;':''))
+   const common=row?wordStyleCss(row,c.gridPitch):textFace(latin,cn,c.cell)+'font-weight:'+(style.includes('加粗')?'bold':'normal')+';font-style:'+(style.includes('斜体')?'italic':'normal')+';text-align:'+a+';'+(book?'line-height:normal;':'')+'text-indent:0;'
+   const fill=row?.fill?'background-color:'+row.fill+';':''
+   const border=grid?'border:'+(lines?stroke(lines.inside):'solid #b8c3cf .75pt')+';':three&&head?'border-bottom:'+(lines?stroke(lines.inside):'.75pt solid #000')+';':''
+   paint(cell,common+'vertical-align:'+va+';'+fill+'padding:4pt '+(three?3:7.5)+'pt;'+border)
    cell.setAttribute('align',a);cell.setAttribute('valign',va)
-   for(const p of all('p,li',cell)){paint(p,common+'margin:0;');p.setAttribute('align',a)}
+   for(const p of all('p,li',cell)){paint(p,row?common:common+'margin:0;');p.setAttribute('align',a)}
   }
  }
 }
@@ -157,6 +163,11 @@ function formatted(raw,c){
   if(tag==='figure'){paint(el,'margin:8pt 0;text-align:'+alignCSS(c.align)+';');continue}
   const caption=el.closest('caption,figcaption')
   if(caption){
+   const table=caption.localName==='caption',row=c.captionStyles?.[table?1:0]
+   if(row){
+    paint(el,wordStyleCss(row,c.gridPitch)+(table?'caption-side:top;page-break-after:avoid;':'')+(el===caption?'':'margin:0;'))
+    continue
+   }
    paint(el,textFace(c.latin,c.font,c.caption)+'font-weight:'+(c.bold?700:400)+';text-align:center;text-indent:0;mso-char-indent-count:0;margin:4pt 0;'+(caption.localName==='caption'?'caption-side:top;page-break-after:avoid;':'')+(book?'line-height:normal;':''))
    continue
   }
@@ -344,7 +355,7 @@ async function clipboardHtml(html,latin=cfg.latin){
   const p=document.createElement('p'),span=document.createElement('span')
   const style=cap.getAttribute('style')||'',table=cap.closest('table')
   p.className='md2word-'+(cap.localName==='caption'?'table':'figure')+'-caption'
-  p.setAttribute('align','center');paint(p,style);paint(span,style.split('text-align:')[0])
+  p.setAttribute('align',cap.style.textAlign||'center');paint(p,style);paint(span,style.split('text-align:')[0])
   all('p',cap).forEach(el=>el.replaceWith(...el.childNodes))
   span.append(...cap.childNodes);p.append(span)
   if(table&&cap.localName==='caption'){table.before(p);cap.remove()}else cap.replaceWith(p)
@@ -360,7 +371,8 @@ async function clipboardHtml(html,latin=cfg.latin){
   if(cell.querySelector('p,div,ul,ol,table,pre'))continue
   const p=document.createElement('p')
   p.setAttribute('align',cell.getAttribute('align')||'center')
-  paint(p,(cell.getAttribute('style')||'').split('vertical-align:')[0]+'margin:0;')
+  const style=(cell.getAttribute('style')||'').split('vertical-align:')[0]
+  paint(p,style.includes('margin-top:')?style:style+'margin:0;')
   p.append(...cell.childNodes);cell.append(p)
  }
  if(!html.includes('<math'))return t.innerHTML

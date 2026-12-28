@@ -105,11 +105,16 @@ dialog footer{padding:14px 0 0;border:0}#groups{margin:16px 0 9px}#form,#choiceL
 #newPreset{display:inline-flex;align-items:center;gap:4px;color:var(--blue);border-color:#94baff;font-weight:600}
 #importWord:enabled{color:var(--blue);border-color:#94baff}
 #presetDialog.wordImport{width:774px}
-#wordSummary{margin-top:12px;max-height:49vh;overflow:auto;background:white;border:1px solid var(--edge);border-radius:8px}
-#wordSummary td,#wordSummary th{padding:6px 10px;font-size:13px}
+#wordSummary{margin-top:12px;max-height:calc(90vh - 223px);overflow:auto;background:white;border:1px solid var(--edge);border-radius:8px}
+.wordDetails{font-size:13px;padding:5px 10px;border-bottom:1px solid var(--edge)}
+.wordDetails>div{display:grid;grid-template-columns:80px 1fr auto;gap:8px;align-items:center;padding:4px 0}
+.wordDetails b{color:#21416a}
+#wordSummary td,#wordSummary th{padding:3px 10px;font-size:13px;line-height:16px}
+#wordSummary th{padding-block:6px}
+#wordSummary tr:nth-child(8),#wordSummary tr:nth-child(10){border-top:2px solid #aac4ed}
 #wordSummary td:last-child{width:14%;color:#45648b}
-#wordSummary td.checkStyle{color:#946110}
-#wordSummary small{display:block;margin-top:2px;font-size:12px;white-space:normal}
+#wordSummary .checkStyle{color:#946110}
+#wordSummary small{display:block;font-size:12px;line-height:13px;white-space:normal}
 #wordSummary tr:last-child td{border-bottom:0}
 .styleLevels{margin-bottom:12px}
 .styleLevels button{flex:1;padding-inline:5px}

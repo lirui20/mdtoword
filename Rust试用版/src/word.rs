@@ -261,6 +261,25 @@ fn imported_style(st: &mut X, row: &V, c: &V) {
     last(rp, "w:sz");
     last(st, "w:rPr");
 }
+fn caption_style<'a>(c: &'a V, name: &str) -> Option<&'a V> {
+    c["captionStyles"].get(usize::from(name == "TableCaption"))
+}
+fn imported_runs(p: &mut X, row: &V) {
+    let pt = size(row, "size");
+    math_text(p, row, Some(pt));
+    p.each("w:r", &mut |r| {
+        if r.find("w:t").is_none() {
+            return;
+        }
+        let rp = r.get("w:rPr");
+        face(rp, s(row, "font"), s(row, "latin"), pt);
+        rp.val("w:b", i32::from(on(row, "bold")));
+        rp.val("w:i", i32::from(on(row, "italic")));
+        rp.val("w:color", s(row, "color").trim_start_matches('#'));
+        last(rp, "w:sz");
+        rp.val("w:szCs", pt);
+    });
+}
 fn styles(x: &mut X, c: &V) {
     let en = s(c, "latin");
     x.each("w:rFonts", &mut |f| latin(f, en));
@@ -288,7 +307,11 @@ fn styles(x: &mut X, c: &V) {
                 rule(c),
             ),
             "ImageCaption" | "TableCaption" | "Caption" => {
-                typeface(st, c, s(c, "font"), size(c, "caption"), on(c, "bold"))
+                if let Some(row) = caption_style(c, &id) {
+                    imported_style(st, row, c);
+                } else {
+                    typeface(st, c, s(c, "font"), size(c, "caption"), on(c, "bold"))
+                }
             }
             "Table" => {
                 if let Some(row) = st
@@ -491,6 +514,11 @@ fn zero_indent(pr: &mut X) {
         .set("w:firstLineChars", 0);
 }
 fn cell_paragraph(p: &mut X, c: &V, head: bool) {
+    if let Some(row) = c["tableStyles"].get(usize::from(!head)) {
+        imported_paragraph(p.get("w:pPr"), row, c);
+        imported_runs(p, row);
+        return;
+    }
     let pr = p.get("w:pPr");
     if pr.find("w:numPr").is_none() {
         pr.get("w:ind")
@@ -535,6 +563,14 @@ fn cell_paragraph(p: &mut X, c: &V, head: bool) {
     if book(c) {
         math_text(p, c, Some(size(c, "cell")))
     }
+}
+fn table_line(side: &mut X, c: &V, inside: bool, size: i32, color: &str) {
+    let lines = &c["tableLines"];
+    let row = &lines[if inside { "inside" } else { "outer" }];
+    let imported = s(lines, "kind") == s(c, "table") && row.is_object();
+    let size = if imported { (n(row, "width") * 8.).round() as i32 } else { size };
+    let color = if imported { s(row, "color").trim_start_matches('#') } else { color };
+    side.set("w:val", "single").set("w:sz", size).set("w:color", color);
 }
 fn table(t: &mut X, c: &V, total: i32, default: bool) {
     let equation = eq(t);
@@ -589,13 +625,9 @@ fn table(t: &mut X, c: &V, total: i32, default: bool) {
         ] {
             let side = border.get(edge);
             if s(c, "table") == "普通网格" {
-                side.set("w:val", "single")
-                    .set("w:sz", 6)
-                    .set("w:color", "B8C3CF");
+                table_line(side, c, edge.starts_with("w:inside"), 6, "B8C3CF");
             } else if triple && matches!(edge, "w:top" | "w:bottom") {
-                side.set("w:val", "single")
-                    .set("w:sz", 12)
-                    .set("w:color", "000000");
+                table_line(side, c, false, 12, "000000");
             } else {
                 side.set("w:val", "nil");
             }
@@ -647,22 +679,25 @@ fn table(t: &mut X, c: &V, total: i32, default: bool) {
             if !equation && s(c, "table") != "普通网格" {
                 tc.drop("w:tcBorders");
                 if triple && head && i + 1 < rows {
-                    tc.get("w:tcBorders")
-                        .get("w:bottom")
-                        .set("w:val", "single")
-                        .set("w:sz", 6)
-                        .set("w:color", "000000");
+                    table_line(tc.get("w:tcBorders").get("w:bottom"), c, true, 6, "000000");
                 }
             }
             if equation && col == 2 {
                 tc.val("w:noWrap", 1)
+            }
+            let format = c["tableStyles"].get(usize::from(!head)).filter(|_| !equation);
+            if let Some(fmt) = format {
+                tc.drop("w:shd");
+                if let Some(fill) = s(fmt, "fill").strip_prefix('#') {
+                    tc.get("w:shd").set("w:val", "clear").set("w:fill", fill);
+                }
             }
             tc.val(
                 "w:vAlign",
                 if equation {
                     "center"
                 } else {
-                    match s(c, "cell_vertical") {
+                    match format.map_or(s(c, "cell_vertical"), |v| s(v, "vertical")) {
                         "靠上" => "top",
                         "靠下" => "bottom",
                         _ => "center",
@@ -901,12 +936,16 @@ fn paragraph(
         pr.get("w:pageBreakBefore");
     }
     if matches!(st.as_str(), "ImageCaption" | "TableCaption" | "Caption") {
-        pr.val("w:jc", "center");
-        zero_indent(pr);
-        if book(c) {
-            spacing(pr, 80, 80, 240, "auto")
+        if let Some(row) = caption_style(c, &st) {
+            imported_paragraph(pr, row, c);
         } else {
-            spacing(pr, 80, 80, line(c), "atLeast")
+            pr.val("w:jc", "center");
+            zero_indent(pr);
+            if book(c) {
+                spacing(pr, 80, 80, 240, "auto")
+            } else {
+                spacing(pr, 80, 80, line(c), "atLeast")
+            }
         }
         if st == "TableCaption" {
             pr.get("w:keepNext");
@@ -1063,7 +1102,11 @@ fn document(x: &mut X, c: &V, default: bool, numbers: Option<&mut X>) -> Res<()>
         for p in body.kids.iter_mut().filter(|p| {
             p.name == "w:p" && matches!(p.style(), "ImageCaption" | "TableCaption" | "Caption")
         }) {
-            small(p, c, true)
+            if let Some(row) = caption_style(c, p.style()) {
+                imported_runs(p, row)
+            } else {
+                small(p, c, true)
+            }
         }
     }
     Ok(())

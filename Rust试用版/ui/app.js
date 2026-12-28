@@ -348,6 +348,12 @@ function loadProfiles(raw){
     setTextStyles(value,textStyles)
     if(validGridPitch(data.gridPitch))value.gridPitch=data.gridPitch
    }
+   for(const kind of ['tableStyles','captionStyles']){
+    const rows=checkedTextStyles(data[kind],kind)
+    if(rows)setObjectStyles(value,kind,rows)
+   }
+   const lines=checkedTableLines(data.tableLines)
+   if(lines)value.tableLines=lines
    // Discard old factory heading sizes only during migration from layout-v2.
    if(!saved.profiles&&name===defaults.preset){
     for(const [k,v] of Object.entries({h1:19,h2:15.5,h3:13.5}))if(value[k]===v)value[k]=base[k]
@@ -394,6 +400,9 @@ function settingsTab(i){
  all('#groups button').forEach((el,j)=>el.classList.toggle('active',j===i))
  form.replaceChildren()
  if(i===0&&draft.textStyles)return editTextStyles()
+ if(config.tabs[i][0]==='表格格式'&&draft.tableStyles)return editTextStyles(0,'tableStyles')
+ const separateCaptions=config.tabs[i][0]==='图片和题注'&&draft.captionStyles
+ if(separateCaptions)form.append(imageSettingsTabs())
  const control=(el,txt)=>{const l=document.createElement('label');l.append(el,txt);return l}
  if(i===formulaTab){
  const ch=document.createElement('input');ch.type='checkbox';ch.checked=draft.numbering!=='保留原编号'
@@ -402,6 +411,7 @@ function settingsTab(i){
  }
  const grid=document.createElement('div');grid.className='cols';form.append(grid)
  for(const [k,label] of config.tabs[i][1]){
+ if(separateCaptions&&['caption','bold'].includes(k))continue
  const l=document.createElement('label');l.textContent=label;l.htmlFor='set_'+k;grid.append(l)
  if(config.fontFields.includes(k)){
   const el=sizeChoice(k);el.id='set_'+k;grid.append(el);continue

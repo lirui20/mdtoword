@@ -7,6 +7,8 @@ for(const base of Object.values(config.presets)){
 }
 config.tabs[0][1].splice(-1,0,['headingBefore','标题段前 / 行'],['headingAfter','标题段后 / 行'])
 config.limits.headingBefore=config.limits.headingAfter=[0,10,0.01]
+for(const k of ['left','right','top','bottom'])config.limits[k]=[0,8,0.001]
+config.limits.gutter=[0,3,0.001]
 config.notes[0]='标题段前、段后适用于所有级别，单位为行。正文段后和行距使用磅。'
 function validTemplateName(name){
  return typeof name==='string'&&name.trim()===name&&name.length>0&&name.length<=40&&
@@ -31,6 +33,10 @@ function importedLayout(data){
  // Import only known layout fields. Never import another computer's image path.
  const base=config.presets[data.layout.preset]
  if(data.layout.textStyles&&!checkedTextStyles(data.layout.textStyles))throw Error('正文或标题的格式无效')
+ if(data.layout.tableLines&&!checkedTableLines(data.layout.tableLines))throw Error('表格边框格式无效')
+ for(const kind of ['tableStyles','captionStyles']){
+  if(data.layout[kind]&&!checkedTextStyles(data.layout[kind],kind))throw Error('表格或题注的格式无效')
+ }
  const value=loadProfiles({...data.layout,profiles:{},activeProfile:base.preset,resource:''}).cfg
  for(const key of Object.keys(base)){
   if(key!=='resource'&&Object.hasOwn(data.layout,key)&&data.layout[key]!==value[key])
@@ -50,7 +56,7 @@ function editTemplate(mode,data){
  name.setCustomValidity('')
  info.textContent=deleting?'删除“'+draftName+'”？点击「应用并保存」后生效。':
   mode==='create'?'新模板沿用当前排版，可独立修改。调整完成后，点击「应用并保存」。':'点击「应用并保存」后生效。'
- if(mode==='word')info.textContent='只提取排版，不导入正文。未识别的级别沿用当前模板。创建后可逐级调整，再点击「应用并保存」。'
+ if(mode==='word')info.textContent='只提取排版，不导入正文。未识别的项目沿用当前模板。创建后可以分项调整，再点击「应用并保存」。'
  by('presetConfirm').textContent=deleting?'删除':mode==='create'?'创建':mode==='word'?'创建模板':'确定'
  name.oninput=()=>name.setCustomValidity('')
  dlg.querySelector('form').onsubmit=e=>{
