@@ -35,14 +35,33 @@ fn pick(a: &V) -> Res<V> {
             .add_filter("图片", &["png", "jpg", "jpeg", "gif", "bmp", "webp"])
             .pick_file())),
         "word" => Ok(json!(d.add_filter("Word", &["docx"]).pick_file())),
-        "save" => Ok(json!(d
-            .add_filter("Word", &["docx"])
-            .set_file_name(s(a, "name"))
-            .save_file()
-            .map(|mut p| {
-                p.set_extension("docx");
-                p
-            }))),
+        "save" => {
+            let Some(mut p) = d
+                .add_filter("Word", &["docx"])
+                .set_file_name(s(a, "name"))
+                .save_file()
+            else {
+                return Ok(V::Null);
+            };
+            if !p
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("docx"))
+            {
+                p.as_mut_os_string().push(".docx");
+                // The save dialog did not check this amended path.
+                if p.exists()
+                    && rfd::MessageDialog::new()
+                        .set_title("确认覆盖")
+                        .set_description(format!("{} 已存在。要替换该文件吗？", p.display()))
+                        .set_buttons(rfd::MessageButtons::YesNo)
+                        .show()
+                        != rfd::MessageDialogResult::Yes
+                {
+                    return Ok(V::Null);
+                }
+            }
+            Ok(json!(p))
+        }
         _ => Ok(json!(d
             .add_filter(
                 "Markdown",

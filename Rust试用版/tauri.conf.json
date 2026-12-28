@@ -1,6 +1,6 @@
 {
   "productName": "MDWord Rust",
-  "version": "2.0.0-alpha.1",
+  "version": "2.0.0-alpha.2",
   "identifier": "cn.mdword.rusttrial",
   "build": {
     "frontendDist": "ui"
@@ -10,7 +10,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Markdown → Word 批量转换器     Rust 试用版  v2.0.0-alpha.1",
+        "title": "Markdown → Word 批量转换器     Rust 试用版  v2.0.0-alpha.2",
         "width": 1280,
         "height": 820,
         "minWidth": 890,

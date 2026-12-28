@@ -103,7 +103,7 @@ impl X {
         if let Some(i) = self.kids.iter().position(|x| x.name == n) {
             return &mut self.kids[i];
         }
-        if n.ends_with("Pr") {
+        if n.ends_with("Pr") && self.name != "w:style" && n != "w:sectPr" {
             self.kids.insert(0, X::new(n));
             &mut self.kids[0]
         } else {
@@ -339,6 +339,7 @@ fn small(x: &mut X, c: &V, caption: bool) {
         face(props, s(c, "font"), s(c, "latin"), pt);
         if caption {
             props.val("w:b", i32::from(on(c, "bold")));
+            last(props, "w:sz");
             props.val("w:szCs", pt)
         }
     });
@@ -464,6 +465,7 @@ fn cell_paragraph(p: &mut X, c: &V, head: bool) {
         if style.contains("斜体") {
             pr.val("w:i", 1)
         }
+        last(pr, "w:sz");
     });
     if book(c) {
         math_text(p, c, Some(size(c, "cell")))
