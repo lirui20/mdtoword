@@ -12,6 +12,11 @@ async function runTests(info){
  const cells=()=>all('td.editable-number',doc()).map(x=>x.textContent.trim()).join(',')
  const dbl=x=>x.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))
  const key=(x,k,ctrl=false)=>x.dispatchEvent(new KeyboardEvent('keydown',{key:k,ctrlKey:ctrl,bubbles:true}))
+ const wheel=(x,deltaY,ctrlKey=true,clientY=180)=>{
+  const e=new WheelEvent('wheel',{deltaY,ctrlKey,clientX:240,clientY,bubbles:true,cancelable:true})
+  x.dispatchEvent(e)
+  return e.defaultPrevented
+ }
  const write=(x,v)=>{x.value=v;x.dispatchEvent(new Event('input',{bubbles:true}))}
  const set=text=>{src.value=text;changed()}
  const readyEdit=()=>!rendering&&!!activeFrame&&q('main.editing')&&!q('textarea')&&previewKey
@@ -61,6 +66,25 @@ async function runTests(info){
  await run('clear');insert('新内容');await sleep(300)
  assert(mirror.textContent==='新内容'&&src.value==='新内容','旧高亮污染新内容')
  await run('clear')
+ })
+ await test('Ctrl + 滚轮缩放输入区、行号对齐和选区保留',()=>{
+  const text=('正文 $x=1$ 测试长段落。'.repeat(4)+'\n').repeat(60)
+  set(text);src.setSelectionRange(20,36);src.scrollTop=800;syncScroll()
+  const y=src.getBoundingClientRect().top+150,anchor=blockAt(mirror.children,y)
+  const original=getComputedStyle(src).fontSize,ver=version
+  try{
+   assert(!wheel(src,-120,false)&&getComputedStyle(src).fontSize===original,'普通滚轮被拦截')
+   assert(wheel(src,-120,true,y)&&by('sourceZoom').textContent==='110%')
+   const style=getComputedStyle(src)
+   assert(parseFloat(style.fontSize)>parseFloat(original)&&style.fontSize===getComputedStyle(mirror).fontSize)
+   assert(style.lineHeight===getComputedStyle(anchor,'::before').lineHeight)
+   assert(Math.abs(src.scrollTop-mirror.scrollTop)<2&&blockAt(mirror.children,y)===anchor,'滚动位置漂移')
+   assert(src.value===text&&src.selectionStart===20&&src.selectionEnd===36&&version===ver)
+   for(let i=0;i<8;i++)wheel(src,120)
+   assert(by('sourceZoom').textContent==='70%')
+   key(src,'0',true)
+   assert(getComputedStyle(src).fontSize===original)
+  }finally{by('sourceZoom').click();set('')}
  })
  await test('两套预设、独立保存、五个设置页和字号',async()=>{
  await run('settings')
@@ -179,6 +203,18 @@ $$a=1\quad b=2\qquad c=\frac{3}{4}$$`
  assert(q('.number-hint.invalid'));write(field(),'2.5');key(field(),'Enter')
  assert(cells()==='(2.4),(2.5),(2.6),(3.1)'&&q('.mdw-ref').textContent==='(2.5)'&&src.value===sample,cells())
  })
+ await test('Ctrl + 滚轮缩放双向编辑并保留公式输入',async()=>{
+  dbl(q('math'))
+  const field=q('textarea'),raw=field.value,start=field.selectionStart
+  try{
+   assert(wheel(field,-120)&&by('previewZoom').textContent==='110%')
+   assert(q('textarea')===field&&field.value===raw&&field.selectionStart===start&&src.value===sample)
+   key(field,'Escape');await sleep(80);await wait(readyEdit)
+   assert(Math.abs(parseFloat(q('main').style.zoom)-1.1)<.001,'刷新后缩放丢失')
+   key(q('main'),'0',true)
+   assert(by('previewZoom').textContent==='100%')
+  }finally{by('previewZoom').click()}
+ })
  await test('实时分式、连续输入与取消',async()=>{
  dbl(q('math'));const t=q('textarea');assert(t)
  write(t,'$$a=\\frac{1}{2}$$')
@@ -229,6 +265,28 @@ $$a=1\quad b=2\qquad c=\frac{3}{4}$$`
  linked=false;set('# 长表\n\n| 序号 | 说明 |\n|---|---|\n'+Array.from({length:96},(_,i)=>'| '+i+' | 测试 |').join('\n'))
  await run('convert');assert(all('.sheet',doc()).length>=3&&all('tbody tr',doc()).length===96&&q('thead[data-repeat]'))
  activeFrame.contentWindow.mdPager.go(1)
+ })
+ await test('Ctrl + 滚轮缩放 A4、页面定位和恢复适配',async()=>{
+  const w=activeFrame.contentWindow,sheets=all('.sheet',doc()),page=sheets[1]
+  const width=page.getBoundingClientRect().width,ver=version,raw=src.value
+  w.scrollTo(0,page.offsetTop-12)
+  const position=()=>{const r=page.getBoundingClientRect();return (180-r.top)/r.height}
+  const original=position()
+  try{
+   assert(!wheel(page,120,false)&&wheel(page,-120))
+   assert(Math.abs(page.getBoundingClientRect().width/width-1.1)<.005&&Math.abs(original-position())<.005,'锚点偏移')
+   assert(by('sourceZoom').textContent==='100%'&&by('previewZoom').textContent==='110%')
+   w.dispatchEvent(new Event('resize'))
+   assert(Math.abs(page.getBoundingClientRect().width/width-1.1)<.005)
+   assert(wheel(page,120)&&Math.abs(page.getBoundingClientRect().width-width)<1)
+   for(let i=0;i<22;i++)wheel(page,-120)
+   assert(by('previewZoom').textContent==='300%'&&doc().documentElement.scrollWidth>w.innerWidth)
+   assert(version===ver&&src.value===raw&&all('.sheet',doc()).length===sheets.length&&q('.sheet')===sheets[0])
+   by('previewZoom').click()
+   assert(Math.abs(page.getBoundingClientRect().width-width)<1&&w.scrollX===0)
+   await wait(()=>by('pages').textContent.startsWith('第 2 /'))
+   w.mdPager.go(1);await wait(()=>by('pages').textContent.startsWith('第 3 /'))
+  }finally{by('previewZoom').click()}
  })
  await test('行内、方括号、数学围栏及章节切换',async()=>{
  const raw='# 第三章\n\n行内 $x$ 与 \\(y\\) ，见式 \\eqref{eq:a}。\n\n$$a\\label{eq:a}$$\n\n\\[b\\]\n\n# 第4章\n\n~~~math\nc\n~~~'

@@ -23,12 +23,14 @@ header b:before{content:"";display:block;width:14px;height:17px;background:linea
 footer{border-top:1px solid var(--edge);padding-block:14px}
 small{color:#617994;font-size:13px;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
 #outputFiles{max-width:31%}
+.zoom{font-size:13px;font-variant-numeric:tabular-nums;min-width:54px;padding-inline:6px;color:#45648b;border-color:transparent}
+.zoom.changed{color:var(--blue);background:#f1f6ff}
 .editor,#viewer{flex:1;min-height:0;position:relative;overflow:hidden}
-.editor{background:linear-gradient(to right,#f4f7fc 0 46px,white 46px)}
-#source,#mirror{--scroll:0px;position:absolute;inset:0;padding:4px 8px 4px 54px;border:0;font:15px/28px Consolas,"Microsoft YaHei UI",monospace;white-space:pre-wrap;overflow-wrap:break-word;tab-size:4;word-break:normal;letter-spacing:normal;font-variant-ligatures:none;outline:none}
+.editor{--size:15px;--line:28px;background:linear-gradient(to right,#f4f7fc 0 46px,white 46px)}
+#source,#mirror{--scroll:0px;position:absolute;inset:0;padding:4px 8px 4px 54px;border:0;font:var(--size)/var(--line) Consolas,"Microsoft YaHei UI",monospace;white-space:pre-wrap;overflow-wrap:break-word;tab-size:4;word-break:normal;letter-spacing:normal;font-variant-ligatures:none;outline:none}
 #mirror{pointer-events:none;overflow:hidden;right:var(--scroll)}
-#mirror>div{position:relative;min-height:28px}
-#mirror>div:before{position:absolute;content:attr(data-line);right:calc(100% + 14px);font:13px/28px Consolas;text-align:right;color:#70839c}
+#mirror>div{position:relative;min-height:var(--line)}
+#mirror>div:before{position:absolute;content:attr(data-line);right:calc(100% + 14px);font:13px/var(--line) Consolas;text-align:right;color:#70839c}
 #mirror .current{background:#dfecff}
 #mirror .head{color:#1158dc}#mirror .math{color:#087443}#mirror .code{color:#7951a0}
 #source{resize:none;width:100%;height:100%;background:transparent;color:transparent;caret-color:#135ace;overflow-y:auto;overflow-x:hidden}

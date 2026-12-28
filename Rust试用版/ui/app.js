@@ -93,6 +93,7 @@ function mark(line){
 function clearPDF(){
  pdfVersion++;by('pdf').textContent='Word 实际分页'
  viewer.querySelector('embed')?.remove();if(activeFrame)activeFrame.hidden=false
+ by('previewZoom').hidden=!activeFrame
  if(pdfCache?.url)URL.revokeObjectURL(pdfCache.url)
  pdfCache=null
 }
@@ -100,6 +101,7 @@ function invalidate(){
  version++;clearTimeout(refreshTimer);pending=false;previewKey='';clearPDF();buttons()
 }
 function reset(){
+ by('previewZoom').hidden=true
  activeFrame=null;viewer.replaceChildren();const el=document.createElement('div');el.id='empty'
  el.innerHTML='<strong>等待转换</strong>在左侧粘贴 Markdown，点击“转换并复制”后查看排版。';viewer.append(el)
  statusBar.textContent='';by('pages').textContent='A4 快速预览';by('prev').disabled=by('next').disabled=true
@@ -218,6 +220,7 @@ async function mount(html,meta,ver,edit){
  by('prev').disabled=by('next').disabled=true
  by('pages').textContent=edit?'连续编辑':'A4 快速预览'
  w.startPreview()
+ attachPreviewZoom(frame,main)
  previewKey='doc-'+ver;buttons()
  return true
 }
@@ -316,7 +319,11 @@ action('export',()=>job(async()=>{
  if(!linked&&!previewKey&&!output)queue(10)
 }))
 async function actualPages(){
- if(viewer.querySelector('embed')){viewer.querySelector('embed').remove();activeFrame.hidden=false;by('pdf').textContent='Word 实际分页';return}
+ const pdf=viewer.querySelector('embed')
+ if(pdf){
+  pdf.remove();activeFrame.hidden=false;by('previewZoom').hidden=false
+  by('pdf').textContent='Word 实际分页';return
+ }
  if(by('pdf').textContent==='取消预览'){pdfVersion++;by('pdf').textContent='Word 实际分页';return}
  const token=++pdfVersion
  try{
@@ -333,7 +340,7 @@ async function actualPages(){
  pdfCache={doc,stamp,url:URL.createObjectURL(blob)}
  }
  const el=document.createElement('embed');el.type='application/pdf';el.src=pdfCache.url
- activeFrame.hidden=true;viewer.append(el);by('pdf').textContent='返回 A4 预览'
+ activeFrame.hidden=true;by('previewZoom').hidden=true;viewer.append(el);by('pdf').textContent='返回 A4 预览'
  }catch(e){if(token===pdfVersion){by('pdf').textContent='Word 实际分页';throw e}}
 }
 action('pdf',actualPages)

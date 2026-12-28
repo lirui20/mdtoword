@@ -518,10 +518,10 @@
     }
   }
 
-  let scale = 1;
+  let zoom = 1;
   function resize() {
-    scale = Math.min(1,Math.max(.2,(document.documentElement.clientWidth-24)/794));
-    main.style.setProperty("--fit",scale);
+    const fit = Math.min(1,Math.max(.2,(document.documentElement.clientWidth-24)/794));
+    main.style.setProperty("--fit",fit * zoom);
   }
   function report() {
     const frame = pages[0].getBoundingClientRect();
@@ -565,6 +565,11 @@
       slot.firstChild.append(label);
     }
     window.mdPager = {
+      setZoom(factor) {
+        zoom = factor;
+        resize();
+        report();
+      },
       go(delta) {
         const index = Math.min(pages.length,Math.max(1,current+delta));
         window.scrollTo(0, pages[index-1].offsetTop-12);
