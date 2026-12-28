@@ -5,6 +5,7 @@ const allowedTags=new Set(('p br h1 h2 h3 h4 h5 h6 div span section article head
 const allowedAttrs=new Set(('start type colspan rowspan display mathvariant mathsize mathcolor stretchy fence separator symmetric largeop movablelimits accent accentunder linethickness columnalign rowalign columnspacing rowspacing scriptlevel displaystyle encoding lspace rspace form columnlines rowlines columnspan minsize maxsize notation alt').split(' '))
 const paint=(el,style)=>el.setAttribute('style',style)
 const alignCSS=v=>config.align[v]||'center'
+const defaultFormulaFace=(pt=12)=>"font-family:'Times New Roman',SimSun,serif;mso-fareast-font-family:宋体;font-size:"+pt+"pt;color:#202b38;"
 const textFace=(latin,font,size)=>"font-family:'"+latin+"','"+font+"',serif;mso-fareast-font-family:"+font+";font-size:"+size+"pt;"
 const roundEven=x=>x%1===.5?2*Math.round(x/2):Math.round(x)
 function imgSize(img,src,attr,c){
@@ -82,9 +83,10 @@ function formatTables(root,c,book){
    table.className='md2word-equation'
    all('col',table).forEach((col,i)=>col.style.width=[8,84,8][i]+'%')
    Array.from(cells).forEach((el,i)=>{
-    const a=['left','center','right'][i],w=[8,84,8][i]+'%'
-    el.setAttribute('align',a);el.setAttribute('width',w);el.setAttribute('valign','middle')
-    paint(el,textFace(c.latin,c.font,book?10.5:12)+'width:'+w+';border:none;padding:0;vertical-align:middle;text-indent:0;text-align:'+a+';'+(i===2?'white-space:nowrap;':''))
+    const a=['left','center','right'][i]
+    el.setAttribute('align',a)
+    const font=book?textFace(c.latin,c.font,10.5)+'color:#000;':defaultFormulaFace()
+    paint(el,font+'border:none;padding:0;vertical-align:middle;'+(book?'line-height:normal;':'')+'text-align:'+a+';')
     if(el.children[0]?.localName==='p')el.children[0].replaceWith(...el.children[0].childNodes)
    })
    continue
@@ -142,7 +144,7 @@ function formatted(raw,c){
    const gap=book&&i<3?[c.line/2,c.line/2]:[12,6]
    const start=tag==='h1'&&!first&&c.chapter_break
    if(tag==='h1')first=false
-   paint(el,textFace(c.latin,c.heading,pt)+'font-weight:'+(special?'normal':'bold')+';color:#000;text-indent:0;margin:'+gap[0]+'pt 0 '+gap[1]+'pt;line-height:'+(c.fixed?c.line:roundEven(pt*1.5))+'pt;'+(c.fixed?'mso-line-height-rule:exactly;':'')+(book?'text-align:'+(i?'left':'center')+';':'')+(start?'page-break-before:always;':''))
+   paint(el,textFace(c.latin,c.heading,pt)+'font-weight:'+(special?'normal':'bold')+';color:#000;text-indent:0;margin:'+gap[0]+'pt 0 '+gap[1]+'pt;line-height:'+(c.fixed?c.line:roundEven(pt*1.5))+'pt;'+(book&&c.fixed?'mso-line-height-rule:exactly;':'')+(book?'text-align:'+(i?'left':'center')+';':'')+(start?'page-break-before:always;':''))
    continue
   }
   if(tag==='figure'){paint(el,'margin:8pt 0;text-align:'+alignCSS(c.align)+';');continue}
@@ -155,7 +157,7 @@ function formatted(raw,c){
    let depth=0
    for(let p=el.parentElement;p;p=p.parentElement)if(p.matches('ol,ul'))depth++
    el.setAttribute('align','center')
-   paint(el,face(book?10.5:12)+'text-indent:0;text-align:center;margin:8pt 0;line-height:normal;'+(depth?'margin-left:-'+36*depth+'pt;':''))
+   paint(el,(book?face(10.5):defaultFormulaFace())+'text-indent:0;text-align:center;margin:8pt 0;line-height:normal;'+(depth?'margin-left:-'+36*depth+'pt;':''))
    continue
   }
   if(el.closest(nonBody)){paint(el,block);continue}
@@ -215,6 +217,7 @@ function officePart(el,face){
 function wordEquation(table){
  const cells=Array.from(table.rows[0]?.cells||[])
  if(cells.length!==3||table.rows.length!==1||!cells[1].querySelector('math[display=block]'))return
+ const formulaFace=defaultFormulaFace(table.style.fontSize==='10.5pt'?10.5:12)
  paint(table,config.tableStyle+'border:none;mso-padding-alt:0cm 0cm 0cm 0cm;')
  table.setAttribute('border','0');table.setAttribute('cellpadding','0')
  paint(table.rows[0],'page-break-inside:avoid;')
@@ -225,7 +228,8 @@ function wordEquation(table){
   const col=document.createElement('col');col.width=width+'%';col.style.width=col.width;cols.append(col)
   const p=document.createElement('p')
   p.setAttribute('align',a)
-  paint(p,(cell.getAttribute('style')||'').split('width:')[0]+'margin:0cm;text-indent:0cm;line-height:normal;text-align:'+a+';'+nowrap)
+  cell.setAttribute('width',width+'%');cell.setAttribute('valign','middle')
+  paint(p,formulaFace+'margin:0cm;text-indent:0cm;line-height:normal;text-align:'+a+';'+nowrap)
   if(!i)cell.textContent='\xa0'
   p.append(...cell.childNodes);cell.append(p)
   paint(cell,'width:'+width+'%;mso-width-percent:'+width*10+';border:none;padding:0cm;vertical-align:middle;text-align:'+a+';'+nowrap)
@@ -239,7 +243,7 @@ function clipboardHtml(html){
  const root=t.content
  for(const a of all('a[data-link]',root)){a.setAttribute('href',a.dataset.link);delete a.dataset.link}
  for(const span of all('span[data-remote]',root)){
-  const img=t.ownerDocument.createElement('img')
+  const img=root.ownerDocument.createElement('img')
   for(const k of ['width','height','style'])if(span.hasAttribute(k))img.setAttribute(k,span.getAttribute(k))
   img.alt=span.dataset.alt;img.setAttribute('src',span.dataset.remote);span.replaceWith(img)
  }
@@ -256,7 +260,7 @@ function clipboardHtml(html){
  for(const img of all('figure>img',root)){
   const p=document.createElement('p'),a=img.parentElement.style.textAlign||'center'
   p.setAttribute('align',a);paint(p,'text-align:'+a+';text-indent:0;margin:0;line-height:normal;page-break-after:avoid;')
-  img.before(p);p.append(img)
+  img.parentElement.removeAttribute('style');img.before(p);p.append(img)
  }
  all('table.md2word-equation',root).forEach(wordEquation)
  for(const cell of all('th,td',root)){

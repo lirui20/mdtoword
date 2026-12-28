@@ -7,7 +7,6 @@ Only for development. No Python dependencies in the distributed app.
 """
 import argparse
 import dataclasses
-import difflib
 import json
 import re
 import sys
@@ -96,4 +95,109 @@ def generate(radar):
         t.doCleanups()
     CASES.write_text(json.dumps(cases, ensure_ascii=False), encoding='utf8')
 
-if __name__ == '__main__': generate(None)
+
+def doc_parts(p):
+    with ZipFile(p) as z:
+        assert z.testzip() is None
+        for part in ('document', 'styles', 'numbering', 'settings'):
+            root = ET.fromstring(z.read('word/' + part + '.xml'))
+            ns = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
+            names = [a.get(ns+'name') for a in root.iter(ns+'bookmarkStart')]
+            names = {n: 'bookmark'+str(j) for j, n in enumerate(names) if n.startswith('MDW')}
+            def field(m):
+                return names[m[0]]
+            lines = []
+            def visit(node, level):
+                tag = node.tag.replace(ns, 'w:').replace('{http://schemas.openxmlformats.org/officeDocument/2006/math}', 'm:')
+                attrs = [(k.replace(ns,'w:'), re.sub(r'\bMDW\w+', field, v) if k in (ns+'instr',ns+'name') else v)
+                         for k, v in sorted(node.attrib.items())]
+                text = node.text if tag in ('w:t','m:t') else (node.text or '').strip()
+                lines.append(f'{level} {tag} {attrs} {text!r}')
+                for child in node:
+                    visit(child, level+1)
+            visit(root, 0)
+            yield part, lines
+        yield 'media', sorted(z.read(f) for f in z.namelist() if f.startswith('word/media/'))
+
+class Rich(HTMLParser):
+    """Compare styles, MathML/OMML, images and visible text independent of browser serialization."""
+    def __init__(self):
+        super().__init__()
+        self.items = []
+        self.tags = Counter()
+
+    def handle_starttag(self, tag, attributes):
+        self.tags[tag] += 1
+        attrs = dict(attributes)
+        # Safe preview stores destinations out of href; clipboard is checked with its actual links.
+        if tag == 'a':
+            attrs.pop('data-link', None)
+        if 'style' in attrs:
+            properties = {}
+            for pair in attrs['style'].strip().split(';'):
+                key, sep, value = pair.partition(':')
+                if sep:
+                    properties[key.strip()] = re.sub(r'(?<=\d)\.0+(?=pt\b)', '', value.strip())
+            attrs['style'] = sorted(properties.items())
+        self.items.append((tag, sorted(attrs.items())))
+
+    def handle_endtag(self, tag):
+        if tag not in ('img','br','hr','col','wbr','input'):
+            self.items.append(('/'+tag, []))
+
+    def handle_data(self, data):
+        if data.strip():
+            self.items.append(('#text', data.strip()))
+
+def parse(p):
+    data = p.read_bytes()
+    if p.suffix == '.bin':
+        head = dict((k.decode(), int(v)) for k, v in re.findall(br'(\w+):(\d+)',data[:105]))
+        a,b,c,d = (head[k] for k in ('StartHTML','StartFragment','EndFragment','EndHTML'))
+        assert data[a:b].startswith(b'<html') and data[a:b].endswith(b'<!--StartFragment-->')
+        assert data[c:d].startswith(b'<!--EndFragment-->') and data[c:d].endswith(b'</html>')
+        data = data[b:c]
+    text = data.decode()
+    if '<main>' in text:
+        text = text.split('<main>',1)[1].split('</main>',1)[0]
+    result = Rich()
+    result.feed(text)
+    result.close()
+    return result
+
+def compare():
+    results = []
+    for i, case in enumerate(json.loads(CASES.read_text(encoding='utf8'))):
+        entry = dict(name=case['name'], differences=[])
+        def check(key, expected, actual):
+            if expected == actual:
+                return
+            j = next((j for j, pair in enumerate(zip(expected,actual)) if pair[0] != pair[1]),
+                     min(len(expected), len(actual)))
+            entry['differences'].append(key)
+            print(i, key, j, str(expected[j:j+1])[:390], ' != ', str(actual[j:j+1])[:390])
+        files = lambda x: [p / f'{i}.{x}' for p in (REF,APP)]
+        check('md', *(p.read_text(encoding='utf8').splitlines() for p in files('md')))
+        py, rs = (dict(doc_parts(p)) for p in files('docx'))
+        for key in py:
+            check(key, py[key], rs[key])
+        for key in ('html','bin'):
+            py, rs = map(parse, files(key))
+            check(key, py.items, rs.items)
+            entry[key] = {k:rs.tags[k] for k in ('math','m:omath','caption','table','img')}
+        results.append(entry)
+    (BASE/'comparison.json').write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding='utf8')
+    passed = sum(not row['differences'] for row in results)
+    print(f'{passed}/{len(results)} matched')
+    if passed != len(results):
+        sys.exit(1)
+
+if __name__ == '__main__':
+    args = argparse.ArgumentParser()
+    args.add_argument('--prepare', action='store_true')
+    args.add_argument('--radar', type=Path)
+    opt = args.parse_args()
+    if opt.prepare:
+        generate(opt.radar)
+    else:
+        compare()
