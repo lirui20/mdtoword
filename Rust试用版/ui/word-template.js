@@ -2,6 +2,7 @@
 
 const styleNames=['正文','一级标题','二级标题','三级标题','四级标题','五级标题','六级标题']
 const lineNames={auto:'多倍',exact:'固定',atLeast:'最小'}
+const validGridPitch=pitch=>Number.isInteger(pitch)&&pitch>=20&&pitch<=31680
 const safeWordFont=value=>typeof value==='string'&&/^[\p{L}\p{M}\p{N} ._()（）+-]{1,80}$/u.test(value)&&!!value.trim()
 const wordStyleFields={
  font:safeWordFont,latin:safeWordFont,color:v=>typeof v==='string'&&/^#[A-Fa-f0-9]{6}$/.test(v),
@@ -53,11 +54,13 @@ function styleFromWord(rows,c){
   return merged
  })
  if(rows[1].style?.chapterBreak!==undefined)next.chapter_break=rows[1].style.chapterBreak
+ delete next.gridPitch
+ if(validGridPitch(rows[0].gridPitch))next.gridPitch=rows[0].gridPitch
  setTextStyles(next,styles)
  return next
 }
-function wordStyleCss(r){
- const gap=(k,side)=>r[k+'Unit']==='line'?'margin-'+side+':'+(r[k]*15.6).toFixed(2)+'pt;mso-para-margin-'+side+':'+r[k]+'gd;':'margin-'+side+':'+r[k]+'pt;'
+function wordStyleCss(r,gridPitch=312){
+ const gap=(k,side)=>r[k+'Unit']==='line'?'margin-'+side+':'+(r[k]*gridPitch/20).toFixed(2)+'pt;mso-para-margin-'+side+':'+r[k]+'gd;':'margin-'+side+':'+r[k]+'pt;'
  const height=r.lineRule==='auto'?(r.line*100).toFixed(3)+'%;':r.line+'pt;mso-line-height-rule:'+(r.lineRule==='exact'?'exactly':'at-least')+';'
  const indent=r.indentUnit==='char'?r.indent+'em;mso-char-indent-count:'+r.indent+';':r.indent+'pt;'
  return textFace(r.latin,r.font,r.size)+'color:'+r.color+';font-weight:'+(r.bold?'bold':'normal')+

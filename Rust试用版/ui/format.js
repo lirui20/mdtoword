@@ -148,7 +148,7 @@ function formatted(raw,c){
    const start=tag==='h1'&&!first&&c.chapter_break
    if(tag==='h1')first=false
    if(c.textStyles){
-    paint(el,wordStyleCss(c.textStyles[i+1])+(start?'page-break-before:always;':''))
+    paint(el,wordStyleCss(c.textStyles[i+1],c.gridPitch)+(start?'page-break-before:always;':''))
     continue
    }
    paint(el,textFace(c.latin,c.heading,pt)+'font-weight:'+(special?'normal':'bold')+';color:#000;text-indent:0;'+gap+'line-height:'+(c.fixed?c.line:roundEven(pt*1.5))+'pt;'+(c.fixed?'mso-line-height-rule:exactly;':'')+(book?'text-align:'+(i?'left':'center')+';':'')+(start?'page-break-before:always;':''))
@@ -171,7 +171,7 @@ function formatted(raw,c){
   if(c.textStyles&&tag==='p'){
    const body=c.textStyles[0]
    el.removeAttribute('align')
-   paint(el,wordStyleCss(body))
+   paint(el,wordStyleCss(body,c.gridPitch))
    continue
   }
   if(refs){paint(el,face(10.5)+'line-height:'+c.line+'pt;mso-line-height-rule:exactly;text-indent:0;margin:0;');continue}

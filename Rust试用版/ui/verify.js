@@ -395,6 +395,7 @@ $$a=1\quad b=2\qquad c=\frac{3}{4}$$`
    assert(by('wordSummary').querySelectorAll('tbody tr').length===7)
    by('presetConfirm').click()
    assert(draftName==='测试排版'&&all('.styleLevels button').length===7)
+   draft.gridPitch=312
    write(by('style_before'),'3');write(by('style_lineRule'),'auto');write(by('style_line'),'1.5')
    all('.styleLevels button')[6].click()
    write(by('style_font'),'楷体');write(by('style_latin'),'Cambria');write(by('style_size'),'13.5')
@@ -409,7 +410,7 @@ $$a=1\quad b=2\qquad c=\frac{3}{4}$$`
    const rows=detectWordLayout(await api('word_layout',{src}))
    const h=rows[6].style,b=rows[0].style
    assert(h.font==='楷体'&&h.latin==='Cambria'&&h.size===13.5&&h.after===8&&h.afterUnit==='pt'&&!h.bold,JSON.stringify(h))
-   assert(b.before===3&&b.line===1.5&&b.lineRule==='auto',JSON.stringify(b))
+   assert(rows[0].gridPitch===312&&b.before===3&&b.line===1.5&&b.lineRule==='auto',JSON.stringify(b))
    assert(JSON.stringify(cfg)===before)
   }finally{by('presetDialog').close();by('layout').close()}
  })

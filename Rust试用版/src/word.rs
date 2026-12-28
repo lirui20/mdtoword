@@ -216,7 +216,7 @@ fn after(c: &V) -> i32 {
 }
 // Imported Word styles keep the original spacing units at each level.
 // Automatic line spacing uses 240ths of a line, paragraph gaps use 100ths.
-fn imported_paragraph(pr: &mut X, row: &V) {
+fn imported_paragraph(pr: &mut X, row: &V, c: &V) {
     let sp = pr.get("w:spacing");
     sp.attrs.clear();
     for (field, unit, pt, lines) in [
@@ -226,7 +226,7 @@ fn imported_paragraph(pr: &mut X, row: &V) {
         let value = n(row, field);
         if s(row, unit) == "line" {
             sp.set(lines, (value * 100.).round() as i32)
-                .set(pt, (value * 312.).round() as i32);
+                .set(pt, (value * c["gridPitch"].as_f64().unwrap_or(312.)).round() as i32);
         } else {
             sp.set(pt, (value * 20.).round() as i32);
         }
@@ -250,8 +250,8 @@ fn imported_paragraph(pr: &mut X, row: &V) {
         last(pr, tag);
     }
 }
-fn imported_style(st: &mut X, row: &V) {
-    imported_paragraph(st.get("w:pPr"), row);
+fn imported_style(st: &mut X, row: &V, c: &V) {
+    imported_paragraph(st.get("w:pPr"), row, c);
     let rp = st.get("w:rPr");
     rp.kids.clear();
     face(rp, s(row, "font"), s(row, "latin"), size(row, "size"));
@@ -275,7 +275,7 @@ fn styles(x: &mut X, c: &V) {
             _ => heading.filter(|i| *i <= 6),
         };
         if let Some(row) = level.and_then(|i| c["textStyles"].get(i)) {
-            imported_style(st, row);
+            imported_style(st, row, c);
             continue;
         }
         match id.as_str() {
@@ -921,7 +921,7 @@ fn paragraph(
             .set("w:firstLineChars", 0);
         pr.get("w:keepNext");
     } else if body && !standalone && pr.find("w:numPr").is_none() && c["textStyles"].is_array() {
-        imported_paragraph(pr, &c["textStyles"][0]);
+        imported_paragraph(pr, &c["textStyles"][0], c);
     } else if book(c)
         && (body || st == "Compact" || st == "Bibliography")
         && !text.is_empty()
@@ -975,6 +975,10 @@ fn document(x: &mut X, c: &V, default: bool, numbers: Option<&mut X>) -> Res<()>
     if default {
         let sec = body.get("w:sectPr");
         sec.get("w:pgSz").set("w:w", 11906).set("w:h", 16838);
+        if let Some(pitch) = c["gridPitch"].as_u64().filter(|p| (20..=31680).contains(p)) {
+            sec.get("w:docGrid").set("w:type", "lines").set("w:linePitch", pitch);
+            last(sec, "w:docGrid");
+        }
         let margins = sec.get("w:pgMar");
         margins.set("w:header", 850).set("w:footer", 992);
         width = 11906;

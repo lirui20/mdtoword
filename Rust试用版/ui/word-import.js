@@ -160,5 +160,8 @@ function detectWordLayout(parts){
   return {style,source:explicit?'实际段落':guessed?'推测标题':style?'文档样式':'沿用当前'}
  })
  if(!result.some(row=>row.style))throw Error('未找到正文或标题格式，请选择包含文字或段落样式的 Word 文档')
+ const grid=child(child(body,'sectPr'),'docGrid')
+ if(['lines','linesAndChars','snapToChars'].includes(attr(grid,'type')))
+  result[0].gridPitch=Number(attr(grid,'linePitch'))
  return result
 }

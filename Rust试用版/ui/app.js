@@ -344,7 +344,10 @@ function loadProfiles(raw){
     value[k]=v
    }
    const textStyles=checkedTextStyles(data.textStyles)
-   if(textStyles)setTextStyles(value,textStyles)
+   if(textStyles){
+    setTextStyles(value,textStyles)
+    if(validGridPitch(data.gridPitch))value.gridPitch=data.gridPitch
+   }
    // Discard old factory heading sizes only during migration from layout-v2.
    if(!saved.profiles&&name===defaults.preset){
     for(const [k,v] of Object.entries({h1:19,h2:15.5,h3:13.5}))if(value[k]===v)value[k]=base[k]
