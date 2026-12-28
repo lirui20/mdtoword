@@ -373,6 +373,46 @@ $$a=1\quad b=2\qquad c=\frac{3}{4}$$`
  assert(html.includes('(2.5)')&&html.includes('math')&&html.includes('data:image'),html.slice(0,210))
  
  })
+ await test('Word 模板识别、主题字体、继承及段落单位',()=>{
+  const parts={
+   document:'<w:document xmlns:w="urn:w"><w:body><w:p><w:pPr><w:pStyle w:val="xy"/><w:spacing w:before="156"/><w:ind w:firstLine="640"/></w:pPr><w:r><w:rPr><w:sz w:val="32"/></w:rPr><w:t>目录以外的标题</w:t></w:r></w:p><w:p><w:r><w:t>正文内容</w:t></w:r></w:p><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>2.1 分节</w:t></w:r></w:p></w:body></w:document>',
+   styles:'<w:styles xmlns:w="urn:w"><w:style w:type="paragraph" w:default="1" w:styleId="a"><w:rPr><w:rFonts w:eastAsiaTheme="minorEastAsia" w:asciiTheme="minorHAnsi"/><w:sz w:val="24"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="xy"><w:basedOn w:val="a"/><w:name w:val="标题 1"/><w:pPr><w:spacing w:beforeLines="50"/><w:ind w:firstLineChars="200"/></w:pPr></w:style></w:styles>',
+   theme:'<a:theme xmlns:a="urn:a"><a:minorFont><a:latin typeface="Cambria"/><a:font script="Hans" typeface="仿宋"/></a:minorFont></a:theme>'
+  }
+  const rows=detectWordLayout(parts),h=rows[1].style
+  assert(h.size===16&&h.font==='仿宋'&&h.latin==='Cambria'&&h.before===.5&&h.beforeUnit==='line')
+  assert(h.indent===2&&h.indentUnit==='char'&&rows[2].source==='推测标题')
+  assert(rows[3].source==='沿用当前'&&rows[0].style.size===12)
+  assert(!safeWordFont("bad';color:red")&&!safeWordFont('a<b'))
+ })
+ await test('从 DOCX 创建模板、独立修改六级标题、复制及导出回读',async()=>{
+  const before=JSON.stringify(cfg)
+  try{
+   await run('settings')
+   const data=wordTemplateData(await api('word_layout',{src:dest}),'测试排版.docx',draft)
+   assert(data.value.textStyles[1].beforeUnit==='line'&&data.value.textStyles[1].before===.5)
+   editTemplate('word',data)
+   assert(by('wordSummary').querySelectorAll('tbody tr').length===7)
+   by('presetConfirm').click()
+   assert(draftName==='测试排版'&&all('.styleLevels button').length===7)
+   write(by('style_before'),'3');write(by('style_lineRule'),'auto');write(by('style_line'),'1.5')
+   all('.styleLevels button')[6].click()
+   write(by('style_font'),'楷体');write(by('style_latin'),'Cambria');write(by('style_size'),'13.5')
+   write(by('style_after'),'8');by('style_afterUnit').value='pt';by('style_afterUnit').onchange()
+   by('style_bold').click()
+   const layout=importedLayout(JSON.parse(JSON.stringify(templateData(draftName,draft))))
+   assert(layout.textStyles[6].font==='楷体'&&!layout.textStyles[6].bold&&layout.textStyles[1].font==='宋体')
+   const html=await clipboardHtml(formatted('<h6>第六级</h6><p>正文</p>',layout))
+   assert(html.includes('13.5pt')&&html.includes('楷体')&&html.includes('margin-bottom:8pt')&&html.includes('150.000%'))
+   const raw='# 标题\n\n正文示例。\n\n###### 第六级'
+   const src=await api('convert',{...build(raw,'docx').args,cfg:layout,dst:dir+'导入模板回读.docx',overwrite:true})
+   const rows=detectWordLayout(await api('word_layout',{src}))
+   const h=rows[6].style,b=rows[0].style
+   assert(h.font==='楷体'&&h.latin==='Cambria'&&h.size===13.5&&h.after===8&&h.afterUnit==='pt'&&!h.bold,JSON.stringify(h))
+   assert(b.before===3&&b.line===1.5&&b.lineRule==='auto',JSON.stringify(b))
+   assert(JSON.stringify(cfg)===before)
+  }finally{by('presetDialog').close();by('layout').close()}
+ })
  await test('缺图保护、输出参数校验',async()=>{
  for(const [raw,extra] of [['![图片](missing_abc.png)',''],['abc','--output=illegal.docx']]){
  let rejected=false

@@ -48,7 +48,9 @@ function detectWordLayout(parts){
   const sp=child(p,'spacing')
   for(const key of ['before','after']){
    const lines=attr(sp,key+'Lines'),pt=attr(sp,key)
-   if(lines!==undefined||pt!==undefined){
+   // Word often emits only a computed twip fallback on each paragraph.
+   // Do not let it override line or character units inherited from its style.
+   if(lines!==undefined||pt!==undefined&&(!out[key]||out[key+'Unit']!=='line')){
     out[key]=lines!==undefined?Number(lines)/100:Number(pt)/20
     out[key+'Unit']=lines!==undefined?'line':'pt'
    }
@@ -61,7 +63,7 @@ function detectWordLayout(parts){
   const align={left:'左对齐',start:'左对齐',center:'居中',right:'右对齐',end:'右对齐',both:'两端对齐',distribute:'两端对齐'}[val(p,'jc')]
   if(align)out.align=align
   const ind=child(p,'ind'),chars=attr(ind,'firstLineChars'),points=attr(ind,'firstLine')
-  if(chars!==undefined||points!==undefined){
+  if(chars!==undefined||points!==undefined&&(!out.indent||out.indentUnit!=='char')){
    out.indent=chars!==undefined?Number(chars)/100:Number(points)/20
    out.indentUnit=chars!==undefined?'char':'pt'
   }
