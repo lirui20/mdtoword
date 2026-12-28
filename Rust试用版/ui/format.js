@@ -147,6 +147,10 @@ function formatted(raw,c){
     'mso-para-margin-top:'+before+'gd;mso-para-margin-bottom:'+after+'gd;'
    const start=tag==='h1'&&!first&&c.chapter_break
    if(tag==='h1')first=false
+   if(c.textStyles){
+    paint(el,wordStyleCss(c.textStyles[i+1])+(start?'page-break-before:always;':''))
+    continue
+   }
    paint(el,textFace(c.latin,c.heading,pt)+'font-weight:'+(special?'normal':'bold')+';color:#000;text-indent:0;'+gap+'line-height:'+(c.fixed?c.line:roundEven(pt*1.5))+'pt;'+(c.fixed?'mso-line-height-rule:exactly;':'')+(book?'text-align:'+(i?'left':'center')+';':'')+(start?'page-break-before:always;':''))
    continue
   }
@@ -164,6 +168,12 @@ function formatted(raw,c){
    continue
   }
   if(el.closest(nonBody)){paint(el,block);continue}
+  if(c.textStyles&&tag==='p'){
+   const body=c.textStyles[0]
+   el.removeAttribute('align')
+   paint(el,wordStyleCss(body))
+   continue
+  }
   if(refs){paint(el,face(10.5)+'line-height:'+c.line+'pt;mso-line-height-rule:exactly;text-indent:0;margin:0;');continue}
   if(tag==='li'){paint(el,block);continue}
   // Avoid a full subtree clone for paragraphs with many inline equations.
@@ -318,7 +328,7 @@ async function officeBranches(root,latin){
  return branches
 }
 async function clipboardHtml(html,latin=cfg.latin){
- if(!config.options.latin.includes(latin))latin='Times New Roman'
+ if(!safeWordFont(latin))latin='Times New Roman'
  const t=document.createElement('template')
  // A selected caption may be copied without its containing table.
  const fragment=/^\s*<caption\b/i.test(html)

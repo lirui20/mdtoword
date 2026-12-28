@@ -214,6 +214,53 @@ fn rule(c: &V) -> &'static str {
 fn after(c: &V) -> i32 {
     (n(c, "after") * 20.).round_ties_even() as i32
 }
+// Imported Word styles keep the original spacing units at each level.
+// Automatic line spacing uses 240ths of a line, paragraph gaps use 100ths.
+fn imported_paragraph(pr: &mut X, row: &V) {
+    let sp = pr.get("w:spacing");
+    sp.attrs.clear();
+    for (field, unit, pt, lines) in [
+        ("before", "beforeUnit", "w:before", "w:beforeLines"),
+        ("after", "afterUnit", "w:after", "w:afterLines"),
+    ] {
+        let value = n(row, field);
+        if s(row, unit) == "line" {
+            sp.set(lines, (value * 100.).round() as i32)
+                .set(pt, (value * 312.).round() as i32);
+        } else {
+            sp.set(pt, (value * 20.).round() as i32);
+        }
+    }
+    let rule = s(row, "lineRule");
+    let scale = if rule == "auto" { 240. } else { 20. };
+    sp.set("w:line", (n(row, "line") * scale).round() as i32)
+        .set("w:lineRule", rule);
+    let ind = pr.get("w:ind");
+    ind.attrs.retain(|(k, _)| !matches!(k.as_str(),
+        "w:firstLineChars" | "w:hanging" | "w:hangingChars"));
+    let mut indent = n(row, "indent");
+    if s(row, "indentUnit") == "char" {
+        ind.set("w:firstLineChars", (indent * 100.).round() as i32);
+        indent *= n(row, "size");
+    }
+    ind.set("w:firstLine", (indent * 20.).round() as i32);
+    pr.val("w:jc", align(s(row, "align")));
+    pr.drop("w:contextualSpacing");
+    for tag in ["w:ind", "w:jc", "w:outlineLvl"] {
+        last(pr, tag);
+    }
+}
+fn imported_style(st: &mut X, row: &V) {
+    imported_paragraph(st.get("w:pPr"), row);
+    let rp = st.get("w:rPr");
+    rp.kids.clear();
+    face(rp, s(row, "font"), s(row, "latin"), size(row, "size"));
+    rp.val("w:b", on(row, "bold") as i32);
+    rp.val("w:i", on(row, "italic") as i32);
+    rp.val("w:color", s(row, "color").trim_start_matches('#'));
+    last(rp, "w:sz");
+    last(st, "w:rPr");
+}
 fn styles(x: &mut X, c: &V) {
     let en = s(c, "latin");
     x.each("w:rFonts", &mut |f| latin(f, en));
@@ -223,6 +270,14 @@ fn styles(x: &mut X, c: &V) {
             .strip_prefix("Heading")
             .and_then(|a| a.parse::<usize>().ok())
             .filter(|i| (1..=9).contains(i));
+        let level = match id.as_str() {
+            "Normal" | "BodyText" | "FirstParagraph" => Some(0),
+            _ => heading.filter(|i| *i <= 6),
+        };
+        if let Some(row) = level.and_then(|i| c["textStyles"].get(i)) {
+            imported_style(st, row);
+            continue;
+        }
         match id.as_str() {
             "Normal" => typeface(st, c, s(c, "font"), size(c, "size"), false),
             "BodyText" | "FirstParagraph" | "Compact" => spacing(
@@ -833,7 +888,7 @@ fn paragraph(
     if book(c) && st == "Heading1" {
         let title: String = text.split_whitespace().collect();
         *refs = title == "参考文献";
-        if *refs || title == "致谢" {
+        if c["textStyles"].is_null() && (*refs || title == "致谢") {
             p.each("w:r", &mut |r| r.get("w:rPr").val("w:b", 0))
         }
     }
@@ -865,6 +920,8 @@ fn paragraph(
             .set("w:firstLine", 0)
             .set("w:firstLineChars", 0);
         pr.get("w:keepNext");
+    } else if body && !standalone && pr.find("w:numPr").is_none() && c["textStyles"].is_array() {
+        imported_paragraph(pr, &c["textStyles"][0]);
     } else if book(c)
         && (body || st == "Compact" || st == "Bibliography")
         && !text.is_empty()

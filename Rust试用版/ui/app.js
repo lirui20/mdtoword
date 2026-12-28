@@ -343,6 +343,8 @@ function loadProfiles(raw){
     }
     value[k]=v
    }
+   const textStyles=checkedTextStyles(data.textStyles)
+   if(textStyles)setTextStyles(value,textStyles)
    // Discard old factory heading sizes only during migration from layout-v2.
    if(!saved.profiles&&name===defaults.preset){
     for(const [k,v] of Object.entries({h1:19,h2:15.5,h3:13.5}))if(value[k]===v)value[k]=base[k]
@@ -388,6 +390,7 @@ function settingsTab(i){
  
  all('#groups button').forEach((el,j)=>el.classList.toggle('active',j===i))
  form.replaceChildren()
+ if(i===0&&draft.textStyles)return editTextStyles()
  const control=(el,txt)=>{const l=document.createElement('label');l.append(el,txt);return l}
  if(i===formulaTab){
  const ch=document.createElement('input');ch.type='checkbox';ch.checked=draft.numbering!=='保留原编号'

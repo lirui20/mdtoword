@@ -30,6 +30,7 @@ function importedLayout(data){
   throw Error('请选择本软件导出的排版模板 JSON 文件')
  // Import only known layout fields. Never import another computer's image path.
  const base=config.presets[data.layout.preset]
+ if(data.layout.textStyles&&!checkedTextStyles(data.layout.textStyles))throw Error('正文或标题的格式无效')
  const value=loadProfiles({...data.layout,profiles:{},activeProfile:base.preset,resource:''}).cfg
  for(const key of Object.keys(base)){
   if(key!=='resource'&&Object.hasOwn(data.layout,key)&&data.layout[key]!==value[key])
@@ -42,13 +43,15 @@ function editTemplate(mode,data){
  const deleting=mode==='delete',rename=mode==='rename'
  const builtin=Object.hasOwn(config.presets,draftName)
  if((deleting||rename)&&builtin)return
- by('presetTitle').textContent=({create:'另存为新模板',rename:'重命名模板',delete:'删除模板',import:'导入模板'})[mode]
+ by('presetTitle').textContent=({create:'新建模板',rename:'重命名模板',delete:'删除模板',import:'导入模板',word:'从 Word 导入模板'})[mode]
+ showWordPreview(mode==='word'?data:null)
  name.hidden=deleting
  name.value=rename?draftName:data?.name||''
  name.setCustomValidity('')
  info.textContent=deleting?'删除“'+draftName+'”？点击「应用并保存」后生效。':
-  mode==='create'?'复制当前排版设置，新模板可独立修改。':'点击「应用并保存」后生效。'
- by('presetConfirm').textContent=deleting?'删除':'确定'
+  mode==='create'?'新模板沿用当前排版，可独立修改。调整完成后，点击「应用并保存」。':'点击「应用并保存」后生效。'
+ if(mode==='word')info.textContent='只提取排版，不导入正文。未识别的级别沿用当前模板。创建后可逐级调整，再点击「应用并保存」。'
+ by('presetConfirm').textContent=deleting?'删除':mode==='create'?'创建':mode==='word'?'创建模板':'确定'
  name.oninput=()=>name.setCustomValidity('')
  dlg.querySelector('form').onsubmit=e=>{
   e.preventDefault()
@@ -61,6 +64,7 @@ function editTemplate(mode,data){
   if(deleting||rename)delete drafts[draftName]
   else drafts[draftName]={...draft}
   if(!deleting)drafts[key]={...(data?.value||draft)}
+  if(mode==='word')tab=0
   selectTemplate(deleting?draft.preset:key)
   dlg.close()
  }
@@ -69,7 +73,7 @@ function editTemplate(mode,data){
  else name.select()
 }
 by('presetCancel').onclick=()=>by('presetDialog').close()
-action('saveAsPreset',()=>editTemplate('create'))
+action('newPreset',()=>editTemplate('create'))
 action('renamePreset',()=>editTemplate('rename'))
 action('deletePreset',()=>editTemplate('delete'))
 action('importPreset',async()=>{

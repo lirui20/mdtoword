@@ -3,15 +3,13 @@
   "verifiedRuntime": true,
   "portableWebView": true,
   "immediateConversion": true,
-  "passed": 27,
-  "failed": [
-    "Word 实际分页环境"
-  ],
+  "passed": 40,
+  "failed": [],
   "timings": {
     "main": 0,
-    "webview-start": 14,
-    "webview-created": 383,
-    "interactive": 434,
-    "pandoc-ready": 594
+    "webview-start": 160,
+    "webview-created": 570,
+    "interactive": 632,
+    "pandoc-ready": 725
   }
 }

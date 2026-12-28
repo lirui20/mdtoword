@@ -182,6 +182,40 @@ fn docx(p: &Path) -> Res<()> {
     }
     Ok(())
 }
+// Read only the local parts used for style detection. Never extract the
+// archive, execute macros or follow any external document relationships.
+pub fn word_layout(p: &Path) -> Res<V> {
+    docx(p)?;
+    let file = fs::File::open(p).map_err(|e| format!("无法打开 Word 文档：{e}"))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|_| "无法读取此文档，请选择未加密的 .docx 文件")?;
+    let mut parts = json!({});
+    for (key, name, mib) in [
+        ("document", "word/document.xml", 16),
+        ("styles", "word/styles.xml", 4),
+        ("theme", "word/theme/theme1.xml", 1),
+    ] {
+        if archive.index_for_name(name).is_none() {
+            if key == "document" {
+                return Err("文档缺少 Word 正文，请检查文件是否完整".into());
+            }
+            continue;
+        }
+        let part = archive.by_name(name).map_err(err)?;
+        let limit = mib * 1024 * 1024;
+        let mut xml = String::new();
+        part.take(limit + 1).read_to_string(&mut xml)
+            .map_err(|_| "无法读取 Word 排版数据，请将文档重新另存为 .docx")?;
+        if xml.len() as u64 > limit {
+            return Err("文档内容过大，请用包含正文和各级标题的节选导入".into());
+        }
+        if xml.contains("<!DOCTYPE") {
+            return Err("不支持包含 DTD 的 Word 文档".into());
+        }
+        parts[key] = V::String(xml);
+    }
+    Ok(parts)
+}
 fn stage(dst: &Path, overwrite: bool, make: impl FnOnce(&Path) -> Res<()>) -> Res<()> {
     docx(dst)?;
     let dir = dst.parent().ok_or("缺少输出目录")?;

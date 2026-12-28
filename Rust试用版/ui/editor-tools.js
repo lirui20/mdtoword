@@ -9,7 +9,9 @@ function resultStats(root){
  let formulas=0
  function read(n,math=false,pre=false){
   if(n.nodeType===3){
-   parts.push(pre?n.data:n.data.replace(/[\t\r\n ]+/g,' '))
+   // Inside equations, ellipses and Greek symbols belong to the math run.
+   const value=math?n.data.replace(/…/g,'⋯'):n.data
+   parts.push(pre?value:value.replace(/[\t\r\n ]+/g,' '))
    return
   }
   if(n.nodeType===1&&n.matches(resultSkip))return
@@ -17,11 +19,11 @@ function resultStats(root){
   if(block)parts.push('\n')
   if(tag==='math'){formulas++;math=true}
   if(tag==='pre')pre=true
-  if(tag==='msqrt'||tag==='mroot')parts.push('√')
-  if(tag==='img')parts.push('\ufffc')
+  // Word counts equation operands. Fraction bars, radicals, accents
+  // and large operators are structural in Office Math.
+  if(math&&tag==='mo'&&/^[∑∏∫∬∭∮¯]$/.test(n.textContent))return
   for(let child=n.firstChild;child;child=child.nextSibling){
    if(math&&child.nodeType===3&&!child.data.trim()&&tag!=='mtext')continue
-   if(tag==='mfrac'&&child===n.lastElementChild)parts.push('/')
    read(child,math,pre)
   }
   if(block)parts.push('\n')
@@ -32,12 +34,12 @@ function resultStats(root){
  let asian=0,words=0,chars=0,spaces=0,inWord=false
  for(const ch of text){
   if(/\s/u.test(ch)){
-   if(ch!=='\n'&&ch!=='\r'&&ch!=='\t')spaces++
+   if(ch!=='\n'&&ch!=='\r')spaces++
    inWord=false
    continue
   }
   chars++
-  if(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3001-\u303f\uff01-\uff60]/u.test(ch)){
+  if(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}“”‘’…·\u3001-\u303f\uff01-\uff60]/u.test(ch)){
    asian++;words++;inWord=false
   }else if(/[—–]/u.test(ch))inWord=false
   else if(!inWord){words++;inWord=true}

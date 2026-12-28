@@ -218,6 +218,7 @@ fn handle(op: &str, a: V) -> Res<V> {
         "savecopy" => save_copy(p, Path::new(s(&a, "dst")), true),
         "pick" => pick(&a),
         "layout_file" => layout_file(&a),
+        "word_layout" => word_layout(p),
         "files" => files(&a),
         "plan" => plan(&a),
         "read" if md(p) => fs::read_to_string(p)

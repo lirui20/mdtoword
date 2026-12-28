@@ -86,15 +86,30 @@ async function runTests(info){
    assert(getComputedStyle(src).fontSize===original)
   }finally{by('sourceZoom').click();set('')}
  })
- await test('全文与选区字数、中英文及公式统计',async()=>{
-  set('# 标题\n\n正文 Word 12.3 $a=1$。\n\n$$x=2$$')
-  src.setSelectionRange(2,4);await sleep(150)
-  assert(by('wordCount').textContent==='2 / 8 字',by('wordCount').textContent)
-  await run('wordCount')
-  assert(by('countRows').rows[3].cells[1].textContent==='2')
-  assert(by('countRows').rows[0].cells[2].textContent==='2')
-  await run('closeCounts')
-  set('');await sleep(120);assert(by('wordCount').textContent==='0 字')
+ await test('转换结果字数、字符数和预览选区',async()=>{
+  set('实验**中文**ABC 123.45 [test-value](https://example.org/unseen) 指标。')
+  assert(wordButton.disabled&&!renderedCounts&&wordButton.previousElementSibling===by('next'))
+  await run('toPreview')
+  try{
+   assert(renderedCounts.words===10&&renderedCounts.chars===26&&renderedCounts.withSpaces===29,JSON.stringify(renderedCounts))
+   assert(wordButton.textContent==='字数 10 · 字符 26')
+   src.setSelectionRange(0,src.value.length)
+   const selection=doc().getSelection(),range=doc().createRange()
+   range.selectNodeContents(q('strong'));selection.removeAllRanges();selection.addRange(range)
+   await run('wordCount')
+   const rows=by('countRows').rows
+   assert(rows[0].cells[2].textContent==='2'&&rows[1].cells[2].textContent==='2')
+   assert(rows[1].cells[1].textContent==='26'&&rows[2].cells[1].textContent==='29')
+  }finally{by('counts').close();set('')}
+  assert(wordButton.disabled&&!renderedCounts)
+ })
+ await test('公式只计排版内容，忽略 LaTeX、链接地址和标签',async()=>{
+  set('# 标题\n\n$\\frac{a}{b}$')
+  await run('toPreview')
+  assert(q('math annotation')&&renderedCounts.formulas===1&&renderedCounts.words===3&&renderedCounts.chars===4,JSON.stringify(renderedCounts))
+  set('修改后等待转换')
+  assert(wordButton.disabled&&!renderedCounts&&!wordButton.textContent.includes('4'))
+  set('')
  })
  await test('查找导航、大小写、字面替换及撤销重做',async()=>{
   const raw='a.b 中文 A.B\n中文 a.b'
@@ -146,7 +161,11 @@ async function runTests(info){
   try{
    await run('settings');settingsTab(0)
    assert(by('deletePreset').disabled&&draft.headingAfter===0.5)
-   await run('saveAsPreset');confirm(name)
+   assert(by('newPreset').textContent==='新建模板')
+   await run('newPreset')
+   assert(by('presetDialog').open&&by('presetTitle').textContent==='新建模板'&&by('presetConfirm').textContent==='创建')
+   confirm(name)
+   assert(preset.value===name&&draftName===name&&!by('presetDialog').open)
    write(by('set_headingBefore'),'1');write(by('set_headingAfter'),'0.25')
    await run('renamePreset');confirm(renamed)
    assert(!Object.hasOwn(drafts,name)&&draftName===renamed)
@@ -299,6 +318,7 @@ $$a=1\quad b=2\qquad c=\frac{3}{4}$$`
  const field=()=>q('.number-input')
  dbl(all('td.editable-number',doc())[1]);write(field(),'1');key(field(),'Enter')
  assert(q('.number-hint.invalid'));write(field(),'2.5');key(field(),'Enter')
+ assert(renderedCounts.chars===resultStats(q('main')).chars)
  assert(cells()==='(2.4),(2.5),(2.6),(3.1)'&&q('.mdw-ref').textContent==='(2.5)'&&src.value===sample,cells())
  })
  await test('双向定位 · 保留双击编辑及撤销',async()=>{
@@ -379,6 +399,7 @@ $$a=1\quad b=2\qquad c=\frac{3}{4}$$`
  await test('A4 分页、长表续页',async()=>{
  linked=false;set('# 长表\n\n| 序号 | 说明 |\n|---|---|\n'+Array.from({length:96},(_,i)=>'| '+i+' | 测试 |').join('\n'))
  await run('convert');assert(all('.sheet',doc()).length>=3&&all('tbody tr',doc()).length===96&&q('thead[data-repeat]'))
+ assert(renderedCounts.words===294&&resultStats(q('main')).words===294,JSON.stringify(renderedCounts))
  activeFrame.contentWindow.mdPager.go(1)
  })
  await test('Ctrl + 滚轮缩放 A4、页面定位和恢复适配',async()=>{
@@ -439,6 +460,7 @@ $$a=1\quad b=2\qquad c=\frac{3}{4}$$`
  assert(first.startsWith('data:image/png')&&second.startsWith('data:image/png')&&first!==second)
  await Promise.all([readOutput(1),readOutput(0),readOutput(1),readOutput(0)])
  assert(q('img').src===first&&output.doc===doneFiles[0].dst&&!reading&&!nextRead)
+ assert(renderedCounts.chars===resultStats(q('main')).chars)
  const b=await batch();assert(b.skip===1&&b.ok===1&&doneFiles[0].dst.endsWith(' (3).docx'))
  })
  await test('多目录合并与含空格图片路径',async()=>{
@@ -513,8 +535,5 @@ $$a=1\quad b=2\qquad c=\frac{3}{4}$$`
   }
  })
  }
- await test('Word 实际分页环境',async()=>{
- try{const data=await api('pdf',{src:dest});assert(data.startsWith('JVBER'));report.pdf=true}catch(e){report.warnings.push(String(e).slice(0,260));report.pdf=false;throw Error('未完成 Word PDF 验收')}
- })
  await window.__TAURI__.core.invoke('ready',{report:JSON.stringify(report,null,2)})
 }

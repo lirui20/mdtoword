@@ -69,7 +69,7 @@ dialog footer{padding:14px 0 0;border:0}#groups{margin:16px 0 9px}#form,#choiceL
 .editor.plain #mirror{visibility:hidden}
 .editor.plain #source,.editor.plain #source::selection{color:#223856}
 #fontDialog{width:350px}
-#layout{padding:12px 15px}
+#layout{padding:12px 15px;width:830px}
 #layout footer{padding-top:10px}
 #layout #groups{margin:10px 0 5px}
 #layout #form{min-height:357px;padding:12px}
@@ -102,6 +102,25 @@ dialog footer{padding:14px 0 0;border:0}#groups{margin:16px 0 9px}#form,#choiceL
 #presetName{width:100%}
 #presets{flex-wrap:nowrap;gap:6px}
 #presets button{padding-inline:9px}
+#newPreset{display:inline-flex;align-items:center;gap:4px;color:var(--blue);border-color:#94baff;font-weight:600}
+#importWord:enabled{color:var(--blue);border-color:#94baff}
+#presetDialog.wordImport{width:774px}
+#wordSummary{margin-top:12px;max-height:49vh;overflow:auto;background:white;border:1px solid var(--edge);border-radius:8px}
+#wordSummary td,#wordSummary th{padding:6px 10px;font-size:13px}
+#wordSummary td:last-child{width:14%;color:#45648b}
+#wordSummary td.checkStyle{color:#946110}
+#wordSummary small{display:block;margin-top:2px;font-size:12px;white-space:normal}
+#wordSummary tr:last-child td{border-bottom:0}
+.styleLevels{margin-bottom:12px}
+.styleLevels button{flex:1;padding-inline:5px}
+.wordField{display:flex;gap:5px;align-items:center;min-width:0}
+.wordField input:not([type=checkbox]),.wordField select{min-width:0;width:100%}
+.wordField input[type=text]{min-height:28px;padding:2px 6px}
+.wordField input[type=color]{max-width:55px;border:1px solid var(--edge);background:white}
+.wordField input+select{flex:0 0 76px}
+.styleFooter{margin-top:10px;display:flex;align-items:center;gap:16px}
+.styleFooter label{white-space:nowrap}
+.styleExample{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #layout #form .cols{column-gap:9px;grid-template-columns:auto minmax(0,1fr) auto minmax(0,1fr)}
 #layout #form .cols>input,#layout #form .cols>select{min-width:0;width:100%}
 #layout #form p{margin-block:7px 0}
