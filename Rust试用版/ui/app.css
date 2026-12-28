@@ -45,7 +45,7 @@ small{color:#617994;font-size:13px;text-overflow:ellipsis;white-space:nowrap;ove
 #source{resize:none;width:100%;height:100%;background:transparent;color:transparent;caret-color:#135ace;overflow-y:auto;overflow-x:hidden}
 #source::selection{background:#76a8fa60;color:transparent}
 #viewer{background:#edf2f9}
-iframe,embed{height:100%;width:100%;border:0;display:block}
+iframe{height:100%;width:100%;border:0;display:block}
 #empty{display:grid;align-content:center;justify-items:center;gap:22px;height:100%;color:#617895}
 #empty strong{font-size:20px;color:#314c6b}
 #insertMenu{position:absolute;top:47px;right:13px;padding:4px;background:white;box-shadow:0 5px 22px #133a6326;border:1px solid var(--edge);border-radius:8px}
@@ -82,4 +82,28 @@ dialog footer{padding:14px 0 0;border:0}#groups{margin:16px 0 9px}#form,#choiceL
 #batch button{padding-inline:9px}
 #files tr:has(input:checked){background:#eef4ff}
 #empty{text-align:center}
+#wordCount{font-size:13px;padding-inline:10px;font-variant-numeric:tabular-nums}
+#wordCount:enabled b{color:var(--blue)}
+#counts{width:425px}
+#counts td:not(:first-child),#counts th:not(:first-child){text-align:right;font-variant-numeric:tabular-nums;width:24%}
+#counts p,#presetInfo{color:#526984;font-size:13px;line-height:1.6}
+#counts h3,#presetDialog h3{margin-top:0}
+#findBar{padding:8px 12px;background:#f7faff;border-bottom:1px solid var(--edge);font-size:13px}
+#findBar>div{display:flex;align-items:center;gap:5px}
+#findBar>div+div{margin-top:6px}
+#findBar input[type=text]{min-width:0;flex:1;padding-inline:8px}
+#findBar button{font-size:17px;min-width:28px;padding:1px 5px;min-height:30px;color:#155cdb}
+#findBar button:disabled{color:#a1b2cb}
+#findBar #replaceRow button{font-size:13px;padding-inline:9px}
+#hits{font-variant-numeric:tabular-nums;max-width:105px}
+#replaceStatus{margin-left:auto}
+::highlight(search-hit){background:#ffda75;color:#152b45}
+#presetDialog{width:405px}
+#presetName{width:100%}
+#presets{flex-wrap:nowrap;gap:6px}
+#presets button{padding-inline:9px}
+#layout #form .cols{column-gap:9px;grid-template-columns:auto minmax(0,1fr) auto minmax(0,1fr)}
+#layout #form .cols>input,#layout #form .cols>select{min-width:0;width:100%}
+#layout #form p{margin-block:7px 0}
+#layout #sample:empty{display:none}
 @media(max-height:630px){#layout{max-height:98vh}#layout .cols{gap:6px 10px}#layout #form{min-height:315px}}

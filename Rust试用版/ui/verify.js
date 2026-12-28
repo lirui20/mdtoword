@@ -86,6 +86,37 @@ async function runTests(info){
    assert(getComputedStyle(src).fontSize===original)
   }finally{by('sourceZoom').click();set('')}
  })
+ await test('全文与选区字数、中英文及公式统计',async()=>{
+  set('# 标题\n\n正文 Word 12.3 $a=1$。\n\n$$x=2$$')
+  src.setSelectionRange(2,4);await sleep(150)
+  assert(by('wordCount').textContent==='2 / 8 字',by('wordCount').textContent)
+  await run('wordCount')
+  assert(by('countRows').rows[3].cells[1].textContent==='2')
+  assert(by('countRows').rows[0].cells[2].textContent==='2')
+  await run('closeCounts')
+  set('');await sleep(120);assert(by('wordCount').textContent==='0 字')
+ })
+ await test('查找导航、大小写、字面替换及撤销重做',async()=>{
+  const raw='a.b 中文 A.B\n中文 a.b'
+  set(raw);src.setSelectionRange(0,3)
+  try{
+   key(src,'f',true)
+   assert(!findBar.hidden&&by('replaceRow').hidden&&hits.length===3)
+   await run('matchPrev');assert(src.selectionStart===raw.lastIndexOf('a.b'))
+   key(query,'Enter');assert(src.selectionStart===0)
+   key(query,'h',true);assert(!by('replaceRow').hidden)
+   by('matchCase').click();assert(hits.length===2)
+   write(replacement,'$&');await run('replaceAll')
+   assert(src.value==='$& 中文 A.B\n中文 $&')
+   const undo=k=>src.dispatchEvent(new KeyboardEvent('keydown',{key:k,ctrlKey:true,bubbles:true,cancelable:true}))
+   undo('z');assert(src.value===raw);undo('y');assert(src.value.endsWith('$&'))
+   write(query,'中文');write(replacement,'');await run('replaceOne')
+   assert(src.value.split('中文').length===2)
+   undo('z');assert(src.value.split('中文').length===3)
+   write(query,'没有匹配');assert(by('replaceAll').disabled)
+   key(query,'Escape');assert(findBar.hidden)
+  }finally{closeFind();by('matchCase').checked=false;query.value=replacement.value='';set('')}
+ })
  await test('两套预设、独立保存、五个设置页和字号',async()=>{
  await run('settings')
  assert(preset.length===2&&config.tabs.map(x=>x[0]).join('|')==='正文和标题|表格格式|公式和引用|页边距|图片和题注')
@@ -108,6 +139,39 @@ async function runTests(info){
  const loaded=loadProfiles({...cfg,profiles})
  assert(loaded.cfg.line===22&&loaded.profiles['默认文档'].size===12)
  assert(loadProfiles({preset:'旧模板',font:'错误'}).cfg.font==='宋体')
+ })
+ await test('自定义模板新建、重命名、持久化、导入及删除',async()=>{
+  const name='项目报告',renamed='周报模板'
+  const confirm=v=>{by('presetName').value=v;by('presetConfirm').click()}
+  try{
+   await run('settings');settingsTab(0)
+   assert(by('deletePreset').disabled&&draft.headingAfter===0.5)
+   await run('saveAsPreset');confirm(name)
+   write(by('set_headingBefore'),'1');write(by('set_headingAfter'),'0.25')
+   await run('renamePreset');confirm(renamed)
+   assert(!Object.hasOwn(drafts,name)&&draftName===renamed)
+   await run('apply')
+   const loaded=loadProfiles(JSON.parse(JSON.stringify({...cfg,activeProfile:profileName,profiles})))
+   assert(loaded.profileName===renamed&&loaded.cfg.headingBefore===1&&loaded.cfg.headingAfter===.25)
+   assert(loaded.profiles[config.handbook].headingBefore===.5&&loaded.cfg.preset===config.handbook)
+   const data=templateData(renamed,{...cfg,resource:'C:\\private'})
+   assert(!Object.hasOwn(data.layout,'resource')&&importedLayout(data).headingAfter===.25)
+   let bad=false
+   try{importedLayout({...data,layout:{...data.layout,headingAfter:-1}})}catch{bad=true}
+   assert(bad)
+   await run('settings');await run('deletePreset');confirm('')
+   await run('dismiss');assert(Object.hasOwn(profiles,renamed))
+   await run('settings');await run('deletePreset');confirm('');await run('apply')
+   assert(!Object.hasOwn(profiles,renamed)&&profileName===config.handbook)
+  }finally{by('presetDialog').close();by('layout').close()}
+ })
+ await test('六级标题的剪贴板段前段后保留 Word 行单位',async()=>{
+  const raw=Array.from({length:6},(_,i)=>'<h'+(i+1)+'>标题</h'+(i+1)+'>').join('')
+  for(const c of [...Object.values(config.presets),{...cfg,headingBefore:1,headingAfter:.25}]){
+   const html=await clipboardHtml(formatted(raw,c))
+   assert(html.split('mso-para-margin-top:'+c.headingBefore+'gd;').length===7)
+   assert(html.split('mso-para-margin-bottom:'+c.headingAfter+'gd;').length===7)
+  }
  })
  await test('表题行内公式、两张表的归属、手写图题和代码保护',()=>{
  const title='### 表 2 不同检测算法在多工况下的性能对比（$P_{\\mathrm{fa}} = 10^{-5},\\; N_{\\mathrm{ref}} = 24$）'

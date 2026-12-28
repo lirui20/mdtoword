@@ -211,7 +211,6 @@ fn handle(op: &str, a: V) -> Res<V> {
     match op {
         "convert" => convert(&a),
         "math" => math(&a),
-        "pdf" => pdf(&a),
         "copy" => copy(&a),
         "paste" => clipboard_win::get_clipboard_string()
             .map(|x| json!(x))
@@ -231,14 +230,6 @@ fn handle(op: &str, a: V) -> Res<V> {
                 .spawn()
                 .map_err(err)?;
             Ok(V::Null)
-        }
-        "stamp" if !p.as_os_str().is_empty() => {
-            let meta = fs::metadata(p).map_err(err)?;
-            Ok(json!(format!(
-                "{}:{:?}",
-                meta.len(),
-                meta.modified().map_err(err)?
-            )))
         }
         "image_paths" => image_paths(&a),
         "init" => {

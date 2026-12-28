@@ -38,6 +38,11 @@ with ZipFile(path) as z:
     check('图2.1' in text(root) and '表2.1' in text(root),'图题及表题')
     para=list(root.find(w+'body').findall(w+'p'))
     check('中文修订' in text(para[0]) and styles.find(".//"+w+"style[@"+w+"styleId='Heading1']//"+w+"ind").get(w+'firstLineChars')=='0','标题编辑和零缩进')
+    for level in range(1,7):
+        gap=styles.find(f".//{w}style[@{w}styleId='Heading{level}']/{w}pPr/{w}spacing")
+        check(gap is not None and gap.get(w+'beforeLines')==gap.get(w+'afterLines')=='50'
+              and gap.get(w+'line')=='440' and gap.get(w+'lineRule')=='exact',
+              f'{level} 级标题段前段后各 0.5 行、固定行距 22 磅')
     check(para[1].find('.//'+w+'ind').get(w+'firstLineChars')=='200','正文首行缩进二字')
     font=styles.find(".//"+w+"style[@"+w+"styleId='Heading1']//"+w+"rFonts")
     check(font is not None and font.get(w+'eastAsia')=='宋体' and font.get(w+'ascii')=='Times New Roman','标题宋体与新罗马')

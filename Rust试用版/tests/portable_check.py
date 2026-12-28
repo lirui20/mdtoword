@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory(prefix='cache-check-',dir=target,ignore_cleanup
     subprocess.run([str(exe),'--verify'],env=env,check=True,timeout=130,startupinfo=info)
     results=json.loads((private/'verify.json').read_text(encoding='utf8'))
     assert '启动后立即转换与便携临时目录' in results['passed'],results['failed']
-    assert all(f[0]=='Word 实际分页环境' for f in results['failed'])
+    assert not results['failed'],results['failed']
     with dest.open('rb') as f:assert hashlib.file_digest(f,'sha256').hexdigest()==digest
     assert (data/'WebView2/EBWebView').is_dir()
     runner=next((data/'runtime').glob('*/mdword-rust.exe'))

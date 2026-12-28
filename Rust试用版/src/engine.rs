@@ -507,42 +507,9 @@ pub fn convert(a: &V) -> Res<V> {
     cmd.args(["-t", "docx", "--standalone", "-o"])
         .arg(input.path());
     run(&mut cmd, text, 120)?;
-    let dst = if mode == "print" {
-        scratch().join(format!("word{}.docx", unique()))
-    } else {
-        PathBuf::from(s(a, "dst"))
-    };
+    let dst = PathBuf::from(s(a, "dst"));
     stage(&dst, on(a, "overwrite"), |tmp| {
         crate::word::layout(input.path(), tmp, cfg, custom.is_empty() && !has_reference)
     })?;
     Ok(json!(dst))
-}
-fn unique() -> usize {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static ID: AtomicUsize = AtomicUsize::new(1);
-    ID.fetch_add(1, Ordering::Relaxed)
-}
-pub fn pdf(a: &V) -> Res<V> {
-    let src = Path::new(s(a, "src"));
-    docx(src)?;
-    let dst = scratch().join(format!("preview{}.pdf", unique()));
-    let mut c = Command::new("powershell.exe");
-    c.creation_flags(0x08000000)
-        .env("MDW_IN", src)
-        .env("MDW_OUT", &dst)
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            include_str!("print.ps1"),
-        ]);
-    run(&mut c, String::new(), 90)
-        .map_err(|e| {
-            if e.contains("80070005") || e.contains("E_ACCESSDENIED") {
-                "Windows 拒绝了 Word 自动化访问。请在普通桌面会话中运行程序并检查 Office 权限。仍可使用 A4 快速预览和导出 Word。".to_owned()
-            } else {
-                format!("Word 实际分页失败，请确认已安装 Microsoft Word。{e}")
-            }
-        })?;
-    Ok(json!(BASE64_STANDARD.encode(fs::read(dst).map_err(err)?)))
 }

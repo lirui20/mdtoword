@@ -1,10 +1,13 @@
 'use strict'
 const src=by('source'),mirror=by('mirror'),statusBar=by('status'),viewer=by('viewer')
 const defaults=config.presets['默认文档']
-let cfg={...defaults},overrides={},version=0,linked=false,rendering=false,pending=false,refreshTimer=0,output=null,previewKey='',lastMeta=null,locked=false,pdfCache=null,pdfVersion=0,verify=false
+let cfg={...defaults},overrides={},version=0,linked=false,rendering=false,pending=false,refreshTimer=0,output=null,previewKey='',lastMeta=null,locked=false,verify=false
 let toastClock,focusLine=0,activeFrame=null,scrollPos=0
 function notice(msg,bad=false){
- const t=by('toast');t.hidden=false;t.classList.toggle('bad',bad)
+ const t=by('toast')
+ const host=document.querySelector('dialog[open]')||document.body
+ if(t.parentElement!==host)host.append(t)
+ t.hidden=false;t.classList.toggle('bad',bad)
  t.textContent=(bad?'!  ':'✓  ')+String(msg).slice(0,210);clearTimeout(toastClock);toastClock=setTimeout(()=>t.hidden=true,bad?6000:3500)
 }
 by('toast').onclick=()=>by('toast').hidden=true
@@ -19,7 +22,6 @@ function buttons(){
  by('export').disabled=locked||(!output&&!src.value.trim())
  by('edit').disabled=locked||!!output
  by('retry').disabled=locked||!files.some(x=>x.failed)
- by('pdf').disabled=linked||!previewKey||locked
  by('edit').classList.toggle('primary',linked);by('edit').textContent=linked?'退出编辑':'双向编辑'
  updateLocator()
 }
@@ -38,6 +40,7 @@ function syncScroll(){mirror.scrollTop=src.scrollTop;mirror.style.setProperty('-
 // after the input event, cancelling any unfinished work on a newer edit.
 let paintTimer=0,paintEpoch=0,caretLine=0
 function highlight(defer=false){
+ editorTextChanged()
  const epoch=++paintEpoch
  clearTimeout(paintTimer)
  const text=src.value
@@ -75,6 +78,7 @@ function highlight(defer=false){
     caretLine=0
    }
    syncScroll()
+   paintMatch()
   }
   step()
  }
@@ -91,16 +95,9 @@ function mark(line){
  el.classList.add('current')
  if(el.offsetTop<src.scrollTop||el.offsetTop+el.offsetHeight>src.scrollTop+src.clientHeight)src.scrollTop=el.offsetTop-src.clientHeight/3
 }
-function clearPDF(){
- pdfVersion++;by('pdf').textContent='Word 实际分页'
- viewer.querySelector('embed')?.remove();if(activeFrame)activeFrame.hidden=false
- by('previewZoom').hidden=!activeFrame
- if(pdfCache?.url)URL.revokeObjectURL(pdfCache.url)
- pdfCache=null
-}
 function invalidate(){
  resetLocator()
- version++;clearTimeout(refreshTimer);pending=false;previewKey='';clearPDF();buttons()
+ version++;clearTimeout(refreshTimer);pending=false;previewKey='';updateResultCount();buttons()
 }
 function reset(){
  by('previewZoom').hidden=true
@@ -183,7 +180,7 @@ function build(text,mode,folder='',rules=overrides){
   if(edit)throw Error('双向编辑需要使用 Markdown 输入格式')
   return {meta:{},args:{...opts,text,mode,folder}}
  }
- const meta=prepare(text,cfg,rules,mode==='print'?'docx':mode)
+ const meta=prepare(text,cfg,rules,mode)
  const problems=meta.issues.filter(x=>/找不到引用|标签重复/.test(x.msg))
  if(problems.length)throw Error(problems.map(p=>p.msg).join('\n'))
  return {meta,args:{...opts,text:meta.text,mode:edit?'html':mode,folder}}
@@ -221,11 +218,14 @@ async function mount(html,meta,ver,edit){
  for(const other of [...viewer.children])if(other!==frame)other.remove()
  by('prev').disabled=by('next').disabled=true
  by('pages').textContent=edit?'连续编辑':'A4 快速预览'
+ // Count once, before the pager adds page numbers and repeated table headings.
+ updateResultCount(main)
  w.startPreview()
  attachPreviewZoom(frame,main)
  // Restore the viewport after applying zoom, when the scroll range is final.
  if(edit)w.scrollTo(0,scrollPos)
  attachLocator(frame,main,meta,ver,edit)
+ w.addEventListener('keydown',findShortcut,true)
  previewKey='doc-'+ver;buttons()
  return true
 }
@@ -241,7 +241,7 @@ async function bridge(m,frame,meta){
  if(m.type==='edit-number'){
  try{
  const change=renumber(meta.series,overrides,m.current,m.value)
- w.finishNumberEdit(version,change,'');clearPDF();statusBar.textContent='编号和引用已更新'
+ w.finishNumberEdit(version,change,'');updateResultCount(w.document.querySelector('main'));statusBar.textContent='编号和引用已更新'
  }catch(e){w.finishNumberEdit(version,null,e.message)}
  return
  }
@@ -255,7 +255,7 @@ async function bridge(m,frame,meta){
  if(src.value.slice(b.a,b.b)!==m.text){
  const top=src.scrollTop
  src.setRangeText(m.text,b.a,b.b,'preserve');b.b=b.a+m.text.length
- highlight();src.scrollTop=top;statusBar.textContent='已同步到左侧';previewKey='';buttons()
+ highlight();src.scrollTop=top;statusBar.textContent='已同步到左侧';previewKey='';updateResultCount();buttons()
  }
  if(m.done){scrollPos=w.scrollY;mark(0);invalidate();queue(20,true)}
  }
@@ -299,16 +299,8 @@ action('convert',()=>job(async()=>{
  }
  }finally{by('convert').textContent='转换并复制'}
 }))
-async function fileStamp(){
- const path=output?.doc||by('template').value.trim()
- return path?api('stamp',{src:path}):''
-}
 async function exportTo(dst){
- if(pdfCache&&await fileStamp()!==pdfCache.stamp){
-  clearPDF()
-  throw Error('文档或模板已变化，请重新核对分页')
- }
- if(output?.doc||pdfCache?.doc)return api('savecopy',{src:output?.doc||pdfCache.doc,dst})
+ if(output?.doc)return api('savecopy',{src:output.doc,dst})
  const {args}=build(output?.text??src.value,'docx','',output?{}:overrides)
  return api('convert',{...args,dst,overwrite:true})
 }
@@ -325,45 +317,22 @@ action('export',()=>job(async()=>{
  await exportTo(dst);notice('Word 文档已导出');statusBar.textContent='已导出 · '+dst.split('\\').pop()
  if(!linked&&!previewKey&&!output)queue(10)
 }))
-async function actualPages(){
- const pdf=viewer.querySelector('embed')
- if(pdf){
-  pdf.remove();activeFrame.hidden=false;by('previewZoom').hidden=false
-  by('pdf').textContent='Word 实际分页';updateLocator();return
- }
- if(by('pdf').textContent==='取消预览'){pdfVersion++;by('pdf').textContent='Word 实际分页';return}
- const token=++pdfVersion
- try{
- by('pdf').textContent='取消预览'
- const stamp=await fileStamp()
- if(token!==pdfVersion)return
- if(pdfCache?.stamp!==stamp&&pdfCache){URL.revokeObjectURL(pdfCache.url);pdfCache=null}
- if(!pdfCache){
- const doc=output?.doc||await api('convert',build(output?.text??src.value,'print','',output?{}:overrides).args)
- if(token!==pdfVersion)return
- const bytes=await api('pdf',{src:doc})
- if(token!==pdfVersion)return
- const blob=new Blob([Uint8Array.from(atob(bytes),v=>v.charCodeAt(0))],{type:'application/pdf'})
- pdfCache={doc,stamp,url:URL.createObjectURL(blob)}
- }
- const el=document.createElement('embed');el.type='application/pdf';el.src=pdfCache.url
- activeFrame.hidden=true;by('previewZoom').hidden=true;viewer.append(el);by('pdf').textContent='返回 A4 预览';updateLocator()
- }catch(e){if(token===pdfVersion){by('pdf').textContent='Word 实际分页';throw e}}
-}
-action('pdf',actualPages)
-
 const preset=by('preset'),form=by('form')
-let draft={},profiles={},drafts={},tab=0
+let draft={},profiles={},drafts={},tab=0,profileName=defaults.preset,draftName=profileName
 // Validate stored values before using them in any HTML style or file path.
 function loadProfiles(raw){
  const saved=raw&&typeof raw==='object'?raw:{}
- const active=Object.hasOwn(config.presets,saved.preset)?saved.preset:defaults.preset
+ const active=saved.activeProfile||saved.preset
  const resource=typeof saved.resource==='string'?saved.resource:''
  const result={}
- for(const [name,base] of Object.entries(config.presets)){
+ const names=new Set([...Object.keys(config.presets),...Object.keys(saved.profiles||{})])
+ for(const name of names){
   const data=active===name?saved:saved.profiles?.[name]
+  const builtIn=Object.hasOwn(config.presets,name)
+  if(!builtIn&&(!validTemplateName(name)||!Object.hasOwn(config.presets,data?.preset)))continue
+  const base=config.presets[builtIn?name:data.preset]
   const value={...base,resource}
-  if(data?.preset===name){
+  if(data?.preset===base.preset){
    for(const k of Object.keys(base)){
     const v=data[k]
     if(k==='resource'||k==='preset'||typeof v!==typeof base[k])continue
@@ -381,7 +350,8 @@ function loadProfiles(raw){
   }
   result[name]=value
  }
- return {cfg:{...result[active]},profiles:result}
+ const profileName=Object.hasOwn(result,active)?active:defaults.preset
+ return {cfg:{...result[profileName]},profiles:result,profileName}
 }
 function sizeChoice(k){
  const el=document.createElement('select')
@@ -406,7 +376,6 @@ function sizeChoice(k){
 }
 by('cancelSize').onclick=()=>by('fontDialog').close()
 const formulaTab=config.tabs.findIndex(([title])=>title==='公式和引用')
-for(const name of Object.keys(config.presets))preset.add(new Option(name,name))
 function sample(){
  if(tab!==formulaTab)return
  const active=draft.numbering!=='保留原编号',chapter=draft.numbering==='按章编号',custom=draft.chapter_mode==='自定义章节号'
@@ -455,23 +424,22 @@ function settingsTab(i){
 }
 config.tabs.forEach(([name],i)=>{const b=document.createElement('button');b.textContent=name;b.onclick=()=>settingsTab(i);by('groups').append(b)})
 action('settings',()=>{
- drafts=structuredClone(profiles);draft={...cfg};preset.value=cfg.preset
- settingsTab(tab);by('layout').showModal()
+ drafts=structuredClone(profiles);draft={...cfg}
+ selectTemplate(profileName);by('layout').showModal()
 })
 preset.onchange=()=>{
- drafts[draft.preset]=draft
- draft={...(drafts[preset.value]||config.presets[preset.value]),resource:draft.resource}
- settingsTab(tab)
+ drafts[draftName]=draft
+ selectTemplate(preset.value)
 }
-action('restore',()=>{draft={...config.presets[preset.value],resource:draft.resource};settingsTab(tab)})
+action('restore',()=>{draft={...config.presets[draft.preset],resource:draft.resource};settingsTab(tab)})
 action('dismiss',()=>by('layout').close())
 action('apply',()=>{
- drafts[draft.preset]={...draft}
- if(!verify)localStorage.setItem('layout-v3',JSON.stringify({...draft,profiles:drafts}))
- profiles=drafts
+ drafts[draftName]={...draft}
+ if(!verify)localStorage.setItem('layout-v3',JSON.stringify({...draft,activeProfile:draftName,profiles:drafts}))
+ profiles=drafts;profileName=draftName
  const changed=JSON.stringify(cfg)!==JSON.stringify(draft)
  if(['numbering','start','chapter_mode','chapter','separator'].some(k=>cfg[k]!==draft[k]))overrides={}
- cfg={...draft};by('settings').title=cfg.preset
+ cfg={...draft};by('settings').title=profileName
  by('layout').close()
  if(changed)refreshOptions()
  notice('排版设置已保存')
@@ -651,8 +619,8 @@ async function start(){
  verify=info.verify
  let saved
  if(!verify)try{saved=JSON.parse(localStorage.getItem('layout-v3')||localStorage.getItem('layout-v2')||'{}')}catch{}
- ;({cfg,profiles}=loadProfiles(saved))
- by('settings').title=cfg.preset
+ ;({cfg,profiles,profileName}=loadProfiles(saved))
+ by('settings').title=profileName
  directoryMode();highlight();buttons()
  window.__TAURI__.event.listen('tauri://drag-drop',e=>{if(!locked)addPaths(e.payload.paths).catch(failure)}).catch(()=>{})
  await window.__TAURI__.core.invoke('ready',{report:''})
