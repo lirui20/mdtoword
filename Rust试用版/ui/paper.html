@@ -1,1 +1,11 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><link rel="stylesheet" href="paper.css"></head><body><main></main><script src="pagination.js"></script></body></html>
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><link rel="stylesheet" href="paper.css">
+<style>
+::highlight(located){color:white;background:#155cdb}
+/* 放大后按编辑区的可用宽度换行，保留公式编辑按钮。 */
+main.editing{container-type:inline-size;min-width:190px}
+@container (max-width:330px){
+ .formula-title,main.editing .edit-actions{flex-wrap:wrap}
+ main.editing .edit-actions{justify-content:flex-end}
+ main.editing .edit-actions small{flex-basis:100%}
+}
+</style></head><body><main></main><script src="pagination.js"></script></body></html>

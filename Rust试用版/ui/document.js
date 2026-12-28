@@ -73,7 +73,7 @@ function captionGroups(text,protectedSpans){
   if(!image&&!begins(i-1))continue
   while(cursor<spans.length&&spans[cursor][1]<=starts[i])cursor++
   if(spans[cursor]?.[0]<=starts[i])continue
-  let a=i,b=i,replacement
+  let a=i,b=i,replacement,caption
   if(image){
    const m=line.match(/^ {0,3}!\[([^\]]*)\](\(.+\)(?:\{[^}]*\})?)\s*$/)
    if(!m)continue
@@ -99,9 +99,11 @@ function captionGroups(text,protectedSpans){
     if(!title)continue
     replacement=': '+title+'\n\n'+table
    }
+   const titleLine=a<i-1?a:b
+   caption=[starts[titleLine],lines[titleLine]]
    if(a&&lines[a-1].trim()&&!lines[a-1].startsWith(':::'))replacement='\n'+replacement
   }
-  if(!groups.length||starts[a]>=groups.at(-1)[1])groups.push([starts[a],starts[b]+lines[b].length,replacement])
+  if(!groups.length||starts[a]>=groups.at(-1)[1])groups.push([starts[a],starts[b]+lines[b].length,replacement,caption])
  }
  return groups
 }

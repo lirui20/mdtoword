@@ -21,6 +21,7 @@ function buttons(){
  by('retry').disabled=locked||!files.some(x=>x.failed)
  by('pdf').disabled=linked||!previewKey||locked
  by('edit').classList.toggle('primary',linked);by('edit').textContent=linked?'退出编辑':'双向编辑'
+ updateLocator()
 }
 async function job(fn){
  if(locked)return
@@ -98,6 +99,7 @@ function clearPDF(){
  pdfCache=null
 }
 function invalidate(){
+ resetLocator()
  version++;clearTimeout(refreshTimer);pending=false;previewKey='';clearPDF();buttons()
 }
 function reset(){
@@ -221,6 +223,9 @@ async function mount(html,meta,ver,edit){
  by('pages').textContent=edit?'连续编辑':'A4 快速预览'
  w.startPreview()
  attachPreviewZoom(frame,main)
+ // Restore the viewport after applying zoom, when the scroll range is final.
+ if(edit)w.scrollTo(0,scrollPos)
+ attachLocator(frame,main,meta,ver,edit)
  previewKey='doc-'+ver;buttons()
  return true
 }
@@ -231,7 +236,6 @@ async function bridge(m,frame,meta){
  if(m.type==='error')throw Error(m.message)
  if(m.type==='copy'||m.type==='text'){await copy(m.html,m.text);notice('已复制到剪贴板');return}
  if(!linked||m.version!==version)return
- if(m.type==='edit-ready'){w.scrollTo(0,scrollPos);return}
  const b=meta.spans[m.index];if(!b)return
  if(m.type==='edit-line'){mark(m.line);return}
  if(m.type==='edit-number'){
@@ -253,7 +257,7 @@ async function bridge(m,frame,meta){
  src.setRangeText(m.text,b.a,b.b,'preserve');b.b=b.a+m.text.length
  highlight();src.scrollTop=top;statusBar.textContent='已同步到左侧';previewKey='';buttons()
  }
- if(m.done){scrollPos=m.scroll;mark(0);invalidate();queue(20,true)}
+ if(m.done){scrollPos=w.scrollY;mark(0);invalidate();queue(20,true)}
  }
 }
 function queue(delay,finish=false){
@@ -264,14 +268,17 @@ function queue(delay,finish=false){
 }
 async function refresh(finish=false){
  if(rendering){pending=true;return}
- rendering=true;const ver=version,edit=linked
+ const ver=version,edit=linked;rendering={ver}
  try{
  const {meta,args}=build(src.value,edit?'edit':'html')
  const markup=await api('convert',args)
  if(ver!==version)return
  if(edit&&!markup.includes('class="mdw-'))throw Error('双向编辑需要使用 Markdown 输入格式')
- if(await mount(formatted(markup,cfg),meta,ver,edit))statusBar.textContent=edit?'双击公式或编号可分别修改':'已更新排版'
- }catch(e){if(ver===version){failure(e);if(finish)activeFrame?.contentWindow.resumeBlockEdit?.(version)}}finally{rendering=false;if(pending){pending=false;queue(10,finish)}}
+ if(await mount(formatted(markup,cfg),meta,ver,edit)){
+  statusBar.textContent=edit?'双击编辑并定位左侧原文':'双击预览定位左侧原文'
+  finishLocator()
+ }
+ }catch(e){if(ver===version){resetLocator();failure(e);if(finish)activeFrame?.contentWindow.resumeBlockEdit?.(version)}}finally{rendering=false;if(pending){pending=false;queue(10,finish)}}
 }
 action('edit',()=>{linked=!linked;scrollPos=0;mark(0);invalidate();queue(10)})
 action('prev',()=>activeFrame?.contentWindow.mdPager?.go(-1))
@@ -322,7 +329,7 @@ async function actualPages(){
  const pdf=viewer.querySelector('embed')
  if(pdf){
   pdf.remove();activeFrame.hidden=false;by('previewZoom').hidden=false
-  by('pdf').textContent='Word 实际分页';return
+  by('pdf').textContent='Word 实际分页';updateLocator();return
  }
  if(by('pdf').textContent==='取消预览'){pdfVersion++;by('pdf').textContent='Word 实际分页';return}
  const token=++pdfVersion
@@ -340,7 +347,7 @@ async function actualPages(){
  pdfCache={doc,stamp,url:URL.createObjectURL(blob)}
  }
  const el=document.createElement('embed');el.type='application/pdf';el.src=pdfCache.url
- activeFrame.hidden=true;by('previewZoom').hidden=true;viewer.append(el);by('pdf').textContent='返回 A4 预览'
+ activeFrame.hidden=true;by('previewZoom').hidden=true;viewer.append(el);by('pdf').textContent='返回 A4 预览';updateLocator()
  }catch(e){if(token===pdfVersion){by('pdf').textContent='Word 实际分页';throw e}}
 }
 action('pdf',actualPages)

@@ -181,6 +181,31 @@ fn copy(a: &V) -> Res<V> {
     }
     Ok(json!(true))
 }
+fn layout_file(a: &V) -> Res<V> {
+    let dialog = rfd::FileDialog::new().add_filter("排版模板", &["json"]);
+    if let Some(data) = a.get("data") {
+        let Some(path) = dialog.set_file_name("排版模板.json").save_file() else {
+            return Ok(V::Null);
+        };
+        if !path.extension().is_some_and(|s| s.eq_ignore_ascii_case("json")) {
+            return Err("请选择 .json 格式的模板文件".into());
+        }
+        let json = serde_json::to_vec_pretty(data).map_err(err)?;
+        let mut out = tempfile::NamedTempFile::new_in(path.parent().ok_or("无效目录")?).map_err(err)?;
+        std::io::Write::write_all(&mut out, &json).map_err(err)?;
+        out.persist(path).map_err(err)?;
+        Ok(V::Bool(true))
+    } else {
+        let Some(path) = dialog.pick_file() else {
+            return Ok(V::Null);
+        };
+        if fs::metadata(&path).map_err(err)?.len() > 131072 {
+            return Err("模板文件过大，请选择本软件导出的 JSON 模板".into());
+        }
+        let data = fs::read_to_string(path).map_err(err)?;
+        serde_json::from_str(data.trim_start_matches('\u{feff}')).map_err(|_| "无法解析排版模板".into())
+    }
+}
 fn handle(op: &str, a: V) -> Res<V> {
     let p = Path::new(s(&a, "src"));
     match op {
@@ -193,6 +218,7 @@ fn handle(op: &str, a: V) -> Res<V> {
             .map_err(err),
         "savecopy" => save_copy(p, Path::new(s(&a, "dst")), true),
         "pick" => pick(&a),
+        "layout_file" => layout_file(&a),
         "files" => files(&a),
         "plan" => plan(&a),
         "read" if md(p) => fs::read_to_string(p)

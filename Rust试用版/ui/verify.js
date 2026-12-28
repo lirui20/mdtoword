@@ -177,11 +177,45 @@ $$a=1\quad b=2\qquad c=\frac{3}{4}$$`
  assert(Object.values(p.series)[0].count===2&&p.issues.length===2)
  assert(cleanAI('已知： * 功率 * 转速').includes('\n* 功率'))
  })
+ await test('双向定位 · 未转换、相同段落和过期预览',async()=>{
+  const raw=('相同的段落，含公式 $x=1$。\n\n').repeat(85)
+  const copies=copySerial
+  set(raw)
+  const pos=raw.lastIndexOf('段落')
+  src.setSelectionRange(pos,pos)
+  assert(!by('toPreview').disabled&&by('toSource').disabled)
+  await run('toPreview')
+  const lines=all('.content p',doc()),last=lines.at(-1)
+  assert(lines.length===85&&last.getBoundingClientRect().top<activeFrame.clientHeight,'未跳到最后一个同名段落')
+  assert(copySerial===copies&&!by('toSource').disabled,'定位时不应改写剪贴板')
+  dbl(lines[50].querySelector('math'))
+  assert(src.selectionStart===raw.indexOf('$')+50*raw.length/85&&document.activeElement===src)
+  set('新标题\n\n'+raw)
+  assert(by('toSource').disabled)
+  src.setSelectionRange(1,1);await run('toPreview')
+  assert(q('.content p').textContent.includes('新标题')&&copySerial===copies)
+ })
  await test('图片、引用、转换与剪贴板封装',async()=>{
  set(sample);await run('convert')
  assert(activeFrame&&lastCopySize>2000,by('toast').textContent)
  assert(q('img')?.src.startsWith('data:image/')&&q('math mfrac')&&doc().body.textContent.includes('(2.2)'))
  assert(all('table:not(.md2word-equation) td',doc()).every(x=>x.style.textAlign==='center'))
+ })
+ await test('双向定位 · 公式、图片、表题与单元格',async()=>{
+  const before=q('main').innerHTML
+  const target=all('math',doc())[1]
+  const pos=sample.indexOf('frac')
+  src.setSelectionRange(pos,pos)
+  await run('toPreview')
+  assert(doc().getAnimations().some(a=>a.effect.target===target),'分式没有高亮')
+  assert(src.selectionStart===pos&&src.value===sample)
+  await run('toSource')
+  assert(src.selectionStart===sample.indexOf('$$f_d'),'未跳回分式')
+  for(const [el,token] of [[q('caption'),'检测数据'],[q('img'),'!['],[all('table:not(.md2word-equation) td',doc()).at(-1),'99'],[all('math',doc()).at(-1),'$$z=3']]){
+   dbl(el)
+   assert(src.selectionStart===sample.indexOf(token),token+' '+src.selectionStart)
+  }
+  assert(q('main').innerHTML===before&&src.value===sample,'定位改变了文档')
  })
  await test('右键复制、选区与菜单',async()=>{
  const w=activeFrame.contentWindow;const log=[],orig=w.previewBridge.postMessage
@@ -203,6 +237,18 @@ $$a=1\quad b=2\qquad c=\frac{3}{4}$$`
  assert(q('.number-hint.invalid'));write(field(),'2.5');key(field(),'Enter')
  assert(cells()==='(2.4),(2.5),(2.6),(3.1)'&&q('.mdw-ref').textContent==='(2.5)'&&src.value===sample,cells())
  })
+ await test('双向定位 · 保留双击编辑及撤销',async()=>{
+  const pos=sample.indexOf('95')
+  src.setSelectionRange(pos,pos)
+  await run('toPreview')
+  const cell=all('table:not(.md2word-equation) td',doc())[1]
+  assert(doc().getAnimations().some(a=>a.effect.target===cell))
+  dbl(cell)
+  const t=q('textarea')
+  assert(t&&t.value.trim()==='95'&&src.selectionStart===pos&&focusLine===sample.slice(0,pos).split('\n').length)
+  key(t,'Escape');await sleep(80);await wait(readyEdit)
+  assert(src.value===sample)
+ })
  await test('Ctrl + 滚轮缩放双向编辑并保留公式输入',async()=>{
   dbl(q('math'))
   const field=q('textarea'),raw=field.value,start=field.selectionStart
@@ -211,6 +257,11 @@ $$a=1\quad b=2\qquad c=\frac{3}{4}$$`
    assert(q('textarea')===field&&field.value===raw&&field.selectionStart===start&&src.value===sample)
    key(field,'Escape');await sleep(80);await wait(readyEdit)
    assert(Math.abs(parseFloat(q('main').style.zoom)-1.1)<.001,'刷新后缩放丢失')
+   for(let i=0;i<20;i++)wheel(q('main'),-120)
+   dbl(q('math'))
+   const controls=q('.edit-actions')
+   assert(controls.scrollWidth<=controls.clientWidth+1,'放大后编辑按钮溢出')
+   key(q('textarea'),'Escape');await sleep(80);await wait(readyEdit)
    key(q('main'),'0',true)
    assert(by('previewZoom').textContent==='100%')
   }finally{by('previewZoom').click()}
@@ -282,10 +333,28 @@ $$a=1\quad b=2\qquad c=\frac{3}{4}$$`
    for(let i=0;i<22;i++)wheel(page,-120)
    assert(by('previewZoom').textContent==='300%'&&doc().documentElement.scrollWidth>w.innerWidth)
    assert(version===ver&&src.value===raw&&all('.sheet',doc()).length===sheets.length&&q('.sheet')===sheets[0])
+   await wait(()=>by('pages').textContent.startsWith('第 2 /'))
+   const left=w.scrollX
+   w.mdPager.go(1);await wait(()=>by('pages').textContent.startsWith('第 3 /'))
+   assert(left>0&&w.scrollX===left,'翻页时横向位置丢失')
+   w.mdPager.go(-1);await wait(()=>by('pages').textContent.startsWith('第 2 /'))
    by('previewZoom').click()
    assert(Math.abs(page.getBoundingClientRect().width-width)<1&&w.scrollX===0)
    await wait(()=>by('pages').textContent.startsWith('第 2 /'))
    w.mdPager.go(1);await wait(()=>by('pages').textContent.startsWith('第 3 /'))
+  }finally{by('previewZoom').click()}
+ })
+ await test('双向定位 · 放大后跨页长表及重复表头',async()=>{
+  const pos=src.value.indexOf('88 |')
+  const cell=all('tbody td',doc()).find(x=>x.textContent.trim()==='88')
+  wheel(q('.sheet'),-120)
+  try{
+   src.setSelectionRange(pos,pos);await run('toPreview')
+   const r=cell.getBoundingClientRect()
+   assert(r.top>0&&r.bottom<activeFrame.clientHeight&&by('previewZoom').textContent==='110%')
+   dbl(q('thead[data-repeat] th'))
+   assert(src.selectionStart===src.value.indexOf('序号'))
+   dbl(cell);assert(src.selectionStart===pos)
   }finally{by('previewZoom').click()}
  })
  await test('行内、方括号、数学围栏及章节切换',async()=>{

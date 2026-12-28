@@ -63,11 +63,7 @@ function zoomSource(percent,event){
 
 function scalePreview(w,main){
  if(w.mdPager)w.mdPager.setZoom(previewPercent/100)
- else{
-  // Keep the formula controls accessible even in the narrowest window.
-  main.style.minWidth='min(420px, 100vw - 44px)'
-  main.style.zoom=previewPercent/100
- }
+ else main.style.zoom=previewPercent/100
 }
 function zoomPreview(percent,event){
  percent=Math.max(50,Math.min(300,percent))
@@ -96,9 +92,10 @@ function resetZoom(e){
  if(!e.ctrlKey||e.altKey||e.shiftKey||e.key!=='0'||document.querySelector('dialog[open]'))return
  const overPreview=activeFrame?.matches(':hover')||previewZoom.matches(':hover')
  const overSource=editor.matches(':hover')||sourceZoom.matches(':hover')
- if(!overSource&&!overPreview&&e.currentTarget===window&&![src,sourceZoom,previewZoom].includes(e.target))return
+ const inPreview=e.currentTarget!==window||e.target===previewZoom
+ if(!overPreview&&!overSource&&!inPreview&&e.target!==src&&e.target!==sourceZoom)return
  e.preventDefault()
- if(overPreview||(!overSource&&e.currentTarget!==window)||e.target===previewZoom)zoomPreview(100)
+ if(overPreview||(!overSource&&inPreview))zoomPreview(100)
  else zoomSource(100)
 }
 zoomWheel(editor,(step,e)=>zoomSource(sourcePercent+step,e))

@@ -141,10 +141,13 @@ function formatted(raw,c){
   if(tag==='h1')refs=book&&el.textContent.replace(/\s/g,'')==='参考文献'
   if(/^h\d$/.test(tag)||el.matches('p.subtitle')){
    const i=tag==='p'?1:Number(tag[1])-1,pt=titles[i],special=book&&i===0&&['参考文献','致谢'].includes(el.textContent.replace(/\s/g,''))
-   const gap=book&&i<3?[c.line/2,c.line/2]:[12,6]
+   const before=c.headingBefore??0.5,after=c.headingAfter??0.5
+   // Word's HTML uses gd for line units. Point margins are a browser fallback.
+   const gap='margin:'+(before*15.6).toFixed(2)+'pt 0 '+(after*15.6).toFixed(2)+'pt;'+
+    'mso-para-margin-top:'+before+'gd;mso-para-margin-bottom:'+after+'gd;'
    const start=tag==='h1'&&!first&&c.chapter_break
    if(tag==='h1')first=false
-   paint(el,textFace(c.latin,c.heading,pt)+'font-weight:'+(special?'normal':'bold')+';color:#000;text-indent:0;margin:'+gap[0]+'pt 0 '+gap[1]+'pt;line-height:'+(c.fixed?c.line:roundEven(pt*1.5))+'pt;'+(book&&c.fixed?'mso-line-height-rule:exactly;':'')+(book?'text-align:'+(i?'left':'center')+';':'')+(start?'page-break-before:always;':''))
+   paint(el,textFace(c.latin,c.heading,pt)+'font-weight:'+(special?'normal':'bold')+';color:#000;text-indent:0;'+gap+'line-height:'+(c.fixed?c.line:roundEven(pt*1.5))+'pt;'+(c.fixed?'mso-line-height-rule:exactly;':'')+(book?'text-align:'+(i?'left':'center')+';':'')+(start?'page-break-before:always;':''))
    continue
   }
   if(tag==='figure'){paint(el,'margin:8pt 0;text-align:'+alignCSS(c.align)+';');continue}

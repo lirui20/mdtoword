@@ -187,6 +187,20 @@ fn spacing(pr: &mut X, before: i32, after: i32, line: i32, rule: &str) {
         .set("w:line", line)
         .set("w:lineRule", rule);
 }
+// Word stores paragraph gaps in hundredths of a line. Keep the point fallback
+// separate from the paragraph's line spacing (e.g. the fixed 22 pt preset).
+fn heading_gaps(pr: &mut X, c: &V) {
+    let sp = pr.get("w:spacing");
+    for (field, lines, points, automatic) in [
+        ("headingBefore", "w:beforeLines", "w:before", "w:beforeAutospacing"),
+        ("headingAfter", "w:afterLines", "w:after", "w:afterAutospacing"),
+    ] {
+        let gap = c[field].as_f64().unwrap_or(0.5).clamp(0., 10.);
+        sp.attrs.retain(|(k, _)| k != automatic);
+        sp.set(lines, (gap * 100.).round() as i32)
+          .set(points, (gap * 312.).round() as i32);
+    }
+}
 fn line(c: &V) -> i32 {
     (n(c, "line") * 20.).round_ties_even() as i32
 }
@@ -259,17 +273,12 @@ fn styles(x: &mut X, c: &V) {
                         5 => 22,
                         _ => 20,
                     };
-                    let (before, gap) = if book(c) && i <= 3 {
-                        (line(c) / 2, line(c) / 2)
-                    } else {
-                        (240, 120)
-                    };
                     let h = if on(c, "fixed") {
                         line(c)
                     } else {
                         (pt as f64 * 0.75).round_ties_even() as i32 * 20
                     };
-                    spacing(pr, before, gap, h, rule(c));
+                    pr.get("w:spacing").set("w:line", h).set("w:lineRule", rule(c));
                     if book(c) {
                         pr.val("w:jc", if i == 1 { "center" } else { "left" });
                     }
@@ -283,6 +292,7 @@ fn styles(x: &mut X, c: &V) {
                     move_first(rp, "w:rFonts");
                 }
                 let pr = st.get("w:pPr");
+                heading_gaps(pr, c);
                 for k in ["w:ind", "w:contextualSpacing", "w:jc", "w:outlineLvl"] {
                     last(pr, k)
                 }

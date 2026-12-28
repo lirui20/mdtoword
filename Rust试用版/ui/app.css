@@ -15,6 +15,15 @@ nav,header,footer,.row,.tabs{display:flex;align-items:center;gap:10px}
 .tabs{gap:0}.tabs button{border-radius:0;margin-left:-1px}.tabs button:first-child{border-radius:8px 0 0 8px}.tabs button:last-child{border-radius:0 8px 8px 0}.tabs .active{position:relative;font-weight:600}
 .grow{flex:1;min-width:0}
 section{display:grid;grid-template-columns:minmax(345px,2fr) minmax(480px,3fr);gap:13px;min-height:0;flex:1}
+#workspace:has(#preview:not([hidden])){grid-template-columns:minmax(345px,2fr) 38px minmax(480px,3fr);gap:0}
+#workspace:has(#preview[hidden]) #locator{display:none}
+#locator{place-self:center;background:white;border:1px solid var(--edge);border-radius:10px;box-shadow:0 2px 5px #1539650d}
+#locator button{display:grid;place-items:center;width:30px;height:35px;padding:0;border:0;background:transparent;color:var(--blue);border-radius:9px 9px 0 0}
+#locator button+button{border-top:1px solid var(--edge);border-radius:0 0 9px 9px}
+#locator button:hover:not(:disabled){background:#dceaff}
+#locator button:active:not(:disabled){background:var(--blue);color:white}
+#locator button:disabled{color:#a3b3c8}
+#locator svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 article{background:white;min-width:0;border:1px solid var(--edge);border-radius:12px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 1px 2px #15396508}
 header,footer{padding:11px 13px;flex-shrink:0}
 header{border-bottom:1px solid var(--edge);position:relative;z-index:2}

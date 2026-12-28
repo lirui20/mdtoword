@@ -572,7 +572,7 @@
       },
       go(delta) {
         const index = Math.min(pages.length,Math.max(1,current+delta));
-        window.scrollTo(0, pages[index-1].offsetTop-12);
+        window.scrollTo(window.scrollX, pages[index-1].offsetTop-12);
       }
     };
     resize();
