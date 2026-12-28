@@ -11,6 +11,7 @@ import json
 import re
 import sys
 from collections import Counter
+from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -53,12 +54,78 @@ $$x=\frac{\sqrt[3]{a^2+b_1}}{2} \tag{3-6}$$
 普通段落，内含 `abc` 代码与 *强调*。
 """
 
+NOTES = r"""# 第2章 正文格式
+
+式中，$t_{gate}$ 为接收时刻。以三百米目标为例，记录传播时延。
+
+当单次接收数据较长时，可以分块计算。
+
+式中：$x$ 为采样点。**接下来**比较不同采样长度的结果。
+
+**式中**：$x$ 为输入信号。
+
+表中数据来源：采集记录 A1。
+
+7. **第一项** 测量 $x_1$。
+8. **第二项** 测试 $1.12\text{ dB}$。
+9. **第三项** 取值 $\Delta t$。
+
+# 参考文献
+
+7. 文献 A 2026
+8. 文献 B 2025
+
+[1] DSP，2026
+
+# 致 谢
+
+正文恢复。
+"""
+
+EQUATIONS = r"""# 第四章 公式
+
+行内 \(s=2x\)，$\sqrt{a^2+12}$，$\frac{3}{4}$，$\alpha_2$，$\sin(2\pi t)$。
+
+\[
+t=\frac{a}{3}\label{eq:time}
+\]
+
+~~~math
+a^2+b^2=c^2
+~~~
+
+由式 \eqref{eq:time} 得到。
+
+$$P=\sum_{i=1}^{N} |s_i|^2 \tag{4.2}$$
+
+## 4.1 子标题
+
+- **数据**
+
+  另起一行。
+
+- **多层**
+
+    - 内容一
+    - 内容二
+
+~~~~markdown
+# 题注保护
+$$x=1$$
+~~~~
+
+#### 三级以下
+
+个人测试。
+"""
+
 def generate(radar):
     sys.path.insert(0, str(ROOT.parent))
     from test_thesis import ConversionTests, app, thesis, SAMPLE, RADAR, DOPPLER
     from preview import copy_and_preview
 
-    inputs = [('图表引用', SAMPLE), ('表格宽度', RADAR), ('多普勒', DOPPLER), ('混排', MIXED)]
+    inputs = [('图表引用', SAMPLE), ('表格宽度', RADAR), ('多普勒', DOPPLER), ('混排', MIXED),
+              ('注释与文献', NOTES), ('定界符与列表', EQUATIONS)]
     if radar or (ROOT.parent / 'build/radarqa/radar.md').is_file():
         full = (radar or ROOT.parent / 'build/radarqa/radar.md').read_text(encoding='utf-8-sig')
         full = full.replace('多目标检测问题，完整推导了二维差频回波模型', '多目标检测难题，完整推导了二维差频回波信号模型')
@@ -71,6 +138,7 @@ def generate(radar):
               table='无边框', cell=11, caption=12, image=60, align='右对齐', fixed=True,
               numbering=thesis.NUMBERS[2], chapter_mode=thesis.CHAPTERS[1],
               chapter=8, start=3, separator=thesis.SEPARATORS[1], gutter=.5, chapter_break=True))]
+    suite.append(('自选模板与目录', MIXED, thesis.HANDBOOK))
     t = ConversionTests()
     t.setUp()
     t.log = lambda *args: None
@@ -81,15 +149,20 @@ def generate(radar):
         for i, (name, md, layout) in enumerate(suite):
             cfg = t.opts.layout = dataclasses.replace(layout, resource=str(ROOT.parent))
             t.dst = REF / f'{i}.docx'
+            template = str(REF / '0.docx') if name == '自选模板与目录' else ''
+            if template:
+                t.opts.extend(['--toc', '--number-sections', '--reference-doc', template])
             t.export(md)
             src = REF / f'{i}.md'
             src.write_text(md, encoding='utf8')
+            if template:
+                del t.opts[-2:]
             raw = app.MainFrame._run_pandoc_html(t, str(src), t.opts)
             rich, page = copy_and_preview(raw, False, cfg)
             (REF / f'{i}.bin').write_bytes(app._build_cf_html(rich))
             (REF / f'{i}.html').write_text(page, encoding='utf8')
             src.write_text(thesis.prepare(app._normalize_ai_markdown(md), cfg)[0], encoding='utf8')
-            cases.append(dict(name=name, md=md, cfg=dataclasses.asdict(cfg)))
+            cases.append(dict(name=name, md=md, cfg=dataclasses.asdict(cfg), template=template))
             print(i, name)
     finally:
         t.doCleanups()
@@ -125,6 +198,13 @@ class Rich(HTMLParser):
         super().__init__()
         self.items = []
         self.tags = Counter()
+        self.office = {}
+
+    def handle_comment(self, text):
+        # Word consumes the Office Math branch inside a conditional comment.
+        if 'msEquation 12' in text:
+            self.tags['m:omath'] += text.count('<m:oMath>')
+            self.office[self.tags['math']] = text
 
     def handle_starttag(self, tag, attributes):
         self.tags[tag] += 1
@@ -165,10 +245,47 @@ def parse(p):
     result.close()
     return result
 
+def check_math(py, rs, path, face):
+    # The Python baseline uses only MathML for some complex expressions.
+    # Preserve each existing native branch and validate every added one
+    # against the actual digits in the corresponding MathML expression.
+    for index, old in py.office.items():
+        native = rs.office[index]
+        native = re.sub(r"mso-(?:ascii|hansi)-font-family:'[^']+';", '', native)
+        assert native == old, (path, index, old[:90], native[:90])
+    formulas = re.findall(r'<math\b.*?</math>', path.read_text(encoding='utf8'), re.S)
+    assert len(formulas) == rs.tags['math']
+    count = 0
+    for index, formula in enumerate(formulas):
+        root = ET.fromstring(formula)
+        # MathML orders the radicand before the root index, OMML after it.
+        for radical in root.iter('{http://www.w3.org/1998/Math/MathML}mroot'):
+            radical[:] = list(reversed(radical))
+        tokens = [(t.text or '') for t in root.iter() if t.tag.rsplit('}',1)[-1] in ('mn','mi','mo','mtext')]
+        digits = re.sub(r'\D', '', ''.join(tokens))
+        if not digits:
+            continue
+        assert index in rs.office, (path, 'no Office Math', index)
+        runs = re.findall(r'<m:r>(.*?)</m:r>', rs.office[index], re.S)
+        actual = ''
+        for run in runs:
+            texts = re.findall(r'<span\b[^>]*>([^<]*)</span>', run)
+            token = re.sub(r'\D', '', unescape(''.join(texts)))
+            if token:
+                assert '<m:nor/>' in run and 'font-style:normal;' in run, (path, index, run)
+                for field in ('font-family','mso-ascii-font-family','mso-hansi-font-family'):
+                    assert f"{field}:'{face}'" in run, (path, index, run)
+                actual += token
+                count += 1
+        assert actual == digits, (path, index, actual, digits)
+    return count
+
 def compare():
     results = []
     for i, case in enumerate(json.loads(CASES.read_text(encoding='utf8'))):
         entry = dict(name=case['name'], differences=[])
+        if (APP / f'{i}.docx').stat().st_mtime_ns < CASES.stat().st_mtime_ns:
+            raise RuntimeError('样本已更新，请重新执行 --verify')
         def check(key, expected, actual):
             if expected == actual:
                 return
@@ -184,6 +301,9 @@ def compare():
         for key in ('html','bin'):
             py, rs = map(parse, files(key))
             check(key, py.items, rs.items)
+            if key == 'bin':
+                entry['number_runs'] = check_math(py, rs, files(key)[1], case['cfg']['latin'])
+                entry['added_office_math'] = len(rs.office)-len(py.office)
             entry[key] = {k:rs.tags[k] for k in ('math','m:omath','caption','table','img')}
         results.append(entry)
     (BASE/'comparison.json').write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding='utf8')

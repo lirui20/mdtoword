@@ -97,7 +97,7 @@ function clearPDF(){
  pdfCache=null
 }
 function invalidate(){
- version++;clearTimeout(refreshTimer);previewKey='';clearPDF();buttons()
+ version++;clearTimeout(refreshTimer);pending=false;previewKey='';clearPDF();buttons()
 }
 function reset(){
  activeFrame=null;viewer.replaceChildren();const el=document.createElement('div');el.id='empty'
@@ -184,9 +184,13 @@ function build(text,mode,folder='',rules=overrides){
  if(problems.length)throw Error(problems.map(p=>p.msg).join('\n'))
  return {meta,args:{...opts,text:meta.text,mode:edit?'html':mode,folder}}
 }
+let copySerial=0
 async function copy(html,text){
+ const serial=++copySerial
  if(!text)text=plainText(html||'')
- return api('copy',{html:html?clipboardHtml(html):'',text})
+ const rich=html?await clipboardHtml(html):''
+ if(serial!==copySerial)return
+ return api('copy',{html:rich,text})
 }
 let lastCopySize=0
 async function mount(html,meta,ver,edit){
@@ -455,7 +459,7 @@ action('apply',()=>{
  if(['numbering','start','chapter_mode','chapter','separator'].some(k=>cfg[k]!==draft[k]))overrides={}
  cfg={...draft};by('settings').title=cfg.preset
  by('layout').close()
- if(changed){invalidate();if(src.value.trim()&&!output)queue(60)}
+ if(changed)refreshOptions()
  notice('排版设置已保存')
 })
 function listDialog(title,items,fn){
@@ -524,16 +528,46 @@ by('same').onchange=directoryMode
 action('chooseDir',async()=>{const d=await api('pick',{kind:'folder'});if(d){by('dir').value=d;by('same').checked=false;directoryMode()}})
 action('chooseWord',async()=>{const d=await api('pick',{kind:'word'});if(d){by('template').value=d;by('template').dispatchEvent(new Event('change'))}})
 action('open',()=>api('open',{src:by('same').checked?files[0]?.folder:by('dir').value}))
-for(const id of ['math','format','toc','extra','template'])by(id).onchange=()=>{invalidate();if(!output&&src.value.trim())queue(150)}
+function refreshOptions(){
+ if(output?.doc){
+  const i=doneFiles.findIndex(x=>x.dst===output.doc)
+  if(i>=0)return readOutput(i).catch(failure)
+ }
+ invalidate()
+ if(output?.text){
+  const ver=version
+  api('convert',build(output.text,'html','',{}).args).then(html=>{
+   if(ver===version)return mount(formatted(html,cfg),{},ver,false)
+  }).catch(e=>{if(ver===version)failure(e)})
+ }else if(src.value.trim())queue(100)
+}
+for(const id of ['math','format','toc','extra','template'])by(id).onchange=refreshOptions
 function batchOutput(value){
  output=value;linked=false;mark(0);invalidate();showTab(false)
 }
-async function readOutput(i){
- const f=doneFiles[i];if(!f)return
- batchOutput({doc:f.dst});const ver=version
+// Keep at most one Pandoc reader active. Rapid combobox changes only retain
+// the newest requested document; a stale conversion must never replace it.
+let reading=null,nextRead=null
+function readOutput(i){
+ const f=doneFiles[i];if(!f)return Promise.resolve()
+ batchOutput({doc:f.dst})
+ nextRead={i,ver:version,src:f.dst}
  statusBar.textContent='读取 Word…'
- const html=await api('convert',{mode:'read',src:f.dst,cfg})
- if(await mount(formatted(html,cfg),{},ver,false))statusBar.textContent='Word 文档 · '+(i+1)+' / '+doneFiles.length
+ if(!reading)reading=drainReads()
+ return reading
+}
+async function drainReads(){
+ try{
+  while(nextRead){
+   const {i,ver,src}=nextRead;nextRead=null
+   if(ver!==version)continue
+   try{
+    const html=await api('convert',{mode:'read',src,cfg})
+    if(ver===version&&await mount(formatted(html,cfg),{},ver,false))
+     statusBar.textContent='Word 文档 · '+(i+1)+' / '+doneFiles.length
+   }catch(e){if(ver===version)throw e}
+  }
+ }finally{reading=null}
 }
 by('outputFiles').onchange=e=>readOutput(e.target.selectedIndex).catch(failure)
 async function batch(retry=false){

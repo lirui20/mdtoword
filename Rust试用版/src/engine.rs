@@ -151,9 +151,19 @@ pub fn math(a: &V) -> Res<V> {
     }
     let m = g.as_mut().unwrap();
     m.time = Instant::now();
+    let batch = a.get("equations").and_then(V::as_array);
+    let timeout = Duration::from_secs(if batch.is_some() { 8 } else { 2 });
     if writeln!(m.input, "{}", a).is_ok() {
-        if let Ok(line) = m.rx.recv_timeout(Duration::from_secs(2)) {
+        if let Ok(line) = m.rx.recv_timeout(timeout) {
             let html: V = serde_json::from_str(&line).map_err(err)?;
+            if let Some(items) = batch {
+                if html.as_array().is_some_and(|values| {
+                    values.len() == items.len() && values.iter().all(V::is_string)
+                }) {
+                    return Ok(html);
+                }
+                return Err("无法生成 Word 公式".into());
+            }
             if html.as_str().is_some_and(|x| x.starts_with("<math ")) {
                 return Ok(html);
             }
@@ -309,8 +319,9 @@ pub fn image_paths(a: &V) -> Res<V> {
     }
     Ok(V::Object(resolved))
 }
-// Tokenize quoted values without passing anything through a shell. Keep
-// output, readers, filters and external executables under app control.
+// Only the advanced-options field supplies these arguments. Never parse
+// document contents as options or pass arguments through a shell. As in
+// conversion_io.safe_extra, the converter owns the output file and format.
 fn extra_args(input: &str) -> Res<Vec<String>> {
     let mut args = vec![];
     let mut token = String::new();
@@ -334,90 +345,63 @@ fn extra_args(input: &str) -> Res<Vec<String>> {
     if !token.is_empty() {
         args.push(token)
     }
-    let mut result = Vec::new();
-    let mut it = args.into_iter();
-    loop {
-        let Some(arg) = it.next() else { break };
-        let (key, value) = arg
-            .split_once('=')
-            .map_or((arg.as_str(), None), |(k, v)| (k, Some(v)));
-        match key {
-            "--number-sections"
-            | "--no-highlight"
-            | "--preserve-tabs"
-            | "--strip-comments"
-            | "--fail-if-warnings"
-            | "--strip-empty-paragraphs"
-            | "--citeproc"
-            | "--standalone"
-            | "--verbose"
-            | "--quiet"
-            | "--listings"
-            | "--incremental"
-            | "--section-divs"
-            | "-N"
-            | "--toc"
-            | "--table-of-contents"
-            | "--sandbox"
-            | "--ascii"
-            | "--file-scope"
-            | "--natbib"
-            | "--biblatex"
-            | "--prefer-ascii"
-            | "--lof"
-            | "--lot"
-            | "--list-of-figures"
-            | "--list-of-tables"
-            | "-s" => result.push(arg),
-            "--shift-heading-level-by"
-            | "--toc-depth"
-            | "--highlight-style"
-            | "--wrap"
-            | "--columns"
-            | "--tab-stop"
-            | "--dpi"
-            | "--number-offset"
-            | "--top-level-division"
-            | "--metadata"
-            | "--variable"
-            | "--eol"
-            | "--track-changes"
-            | "--bibliography"
-            | "--csl"
-            | "--citation-abbreviations"
-            | "--metadata-file"
-            | "--reference-location"
-            | "--markdown-headings"
-            | "--syntax-highlighting"
-            | "--id-prefix"
-            | "--default-image-extension"
-            | "--indented-code-classes"
-            | "--resource-path"
-            | "-M"
-            | "-V" => {
-                let val = match value {
-                    Some(v) => v.to_owned(),
-                    None => it
-                        .next()
-                        .filter(|x| {
-                            !x.starts_with('-') || x[1..].bytes().all(|b| b.is_ascii_digit())
-                        })
-                        .ok_or_else(|| format!("{key} 缺少参数值"))?,
-                };
-                if val.is_empty() {
-                    return Err(format!("{key} 缺少参数值"));
-                }
-                result.push(key.to_owned());
-                result.push(val)
-            }
-            _ => {
-                return Err(format!(
-                    "请检查附加参数 {arg}，输出位置和文件类型由软件管理"
-                ))
-            }
+    for arg in &args {
+        let key = arg.split('=').next().unwrap_or_default();
+        // Pandoc also accepts clustered short flags such as -soFILE.
+        let short = arg
+            .strip_prefix('-')
+            .unwrap_or_default()
+            .trim_start_matches(['s', 'N', 'i', 'p', 'q']);
+        if arg == "--"
+            || short.starts_with(['o', 't', 'd'])
+            || matches!(
+                key,
+                "--output" | "--to" | "--write" | "--defaults" | "--extract-media"
+            )
+        {
+            return Err(format!("输出文件和类型由软件管理，请移除参数 {arg}"));
         }
     }
-    Ok(result)
+    Ok(args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extra_args;
+    #[test]
+    fn advanced_options_support_paths_and_metadata() {
+        assert_eq!(
+            extra_args(
+                r#"--metadata "title=测试 123" --css="D:\my docs\print.css" -N --toc-depth=3"#
+            )
+            .unwrap(),
+            [
+                "--metadata",
+                "title=测试 123",
+                r"--css=D:\my docs\print.css",
+                "-N",
+                "--toc-depth=3"
+            ]
+        );
+        assert!(extra_args(r#"--metadata "missing quote"#).is_err());
+    }
+    #[test]
+    fn output_and_defaults_remain_managed() {
+        for bad in [
+            "--",
+            "--output=a.docx",
+            "-oa.docx",
+            "-sofile",
+            "--defaults config.yaml",
+            "-dfile",
+            "--to html",
+            "--write=docx",
+            "-tplain",
+            "--extract-media=dir",
+        ] {
+            assert!(extra_args(bad).is_err(), "{bad}");
+        }
+    }
 }
 pub fn convert(a: &V) -> Res<V> {
     let mode = s(a, "mode");
@@ -425,19 +409,26 @@ pub fn convert(a: &V) -> Res<V> {
     let mut cmd = pandoc()?;
     let mut roots = vec![];
     let extra = extra_args(s(a, "extra"))?;
-    for pair in extra.windows(2) {
-        if pair[0] == "--resource-path" {
-            roots.extend(std::env::split_paths(&pair[1]))
+    for (i, arg) in extra.iter().enumerate() {
+        let list = if arg == "--resource-path" {
+            Some(extra.get(i + 1).ok_or("缺少资源路径")?.as_str())
+        } else {
+            arg.strip_prefix("--resource-path=")
+        };
+        if let Some(list) = list {
+            roots.extend(std::env::split_paths(list))
         }
     }
-    for dir in [s(a, "folder"), s(cfg, "resource")] {
-        if !dir.is_empty() {
-            roots.push(PathBuf::from(dir))
+    if roots.is_empty() {
+        for dir in [s(a, "folder"), s(cfg, "resource")] {
+            if !dir.is_empty() {
+                roots.push(PathBuf::from(dir))
+            }
         }
+        roots.push(scratch().to_path_buf());
+        cmd.arg("--resource-path")
+            .arg(std::env::join_paths(&roots).map_err(err)?);
     }
-    roots.push(scratch().to_path_buf());
-    cmd.arg("--resource-path")
-        .arg(std::env::join_paths(&roots).map_err(err)?);
     if mode == "read" {
         let src = Path::new(s(a, "src"));
         docx(src)?;
@@ -486,6 +477,9 @@ pub fn convert(a: &V) -> Res<V> {
     if on(a, "toc") {
         cmd.arg("--toc");
     }
+    let has_reference = extra
+        .iter()
+        .any(|x| x == "--reference-doc" || x.starts_with("--reference-doc="));
     cmd.args(extra);
     let text = s(a, "text").to_owned();
     if mode == "html" {
@@ -519,7 +513,7 @@ pub fn convert(a: &V) -> Res<V> {
         PathBuf::from(s(a, "dst"))
     };
     stage(&dst, on(a, "overwrite"), |tmp| {
-        crate::word::layout(input.path(), tmp, cfg, custom.is_empty())
+        crate::word::layout(input.path(), tmp, cfg, custom.is_empty() && !has_reference)
     })?;
     Ok(json!(dst))
 }
@@ -543,6 +537,12 @@ pub fn pdf(a: &V) -> Res<V> {
             include_str!("print.ps1"),
         ]);
     run(&mut c, String::new(), 90)
-        .map_err(|e| format!("Word 实际分页失败，请确认已安装 Microsoft Word。{e}"))?;
+        .map_err(|e| {
+            if e.contains("80070005") || e.contains("E_ACCESSDENIED") {
+                "Windows 拒绝了 Word 自动化访问。请在普通桌面会话中运行程序并检查 Office 权限。仍可使用 A4 快速预览和导出 Word。".to_owned()
+            } else {
+                format!("Word 实际分页失败，请确认已安装 Microsoft Word。{e}")
+            }
+        })?;
     Ok(json!(BASE64_STANDARD.encode(fs::read(dst).map_err(err)?)))
 }

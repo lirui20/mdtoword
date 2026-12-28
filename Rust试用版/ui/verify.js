@@ -97,16 +97,53 @@ async function runTests(info){
  assert(normalizeCaptions('![](a.png)\n\n**图 1 流程**')==='![图 1 流程](a.png)')
  for(const v of ['$a * b * c$','条件： $x * y * z$','x * y * z','~~~md\n条件： * a * b\n~~~'])assert(cleanAI(v)===v)
  })
- await test('Word 数字正体、变量斜体、根式与普通编号段落',()=>{
+ await test('Word 数字正体、变量斜体、根式与普通编号段落',async()=>{
  const markup='<p>说明 <math><msqrt><mi>x</mi><mo>+</mo><mn>9</mn></msqrt></math></p><ol start="7"><li>说明</li><li>结论</li></ol><h1>参考文献</h1><ol><li>文献</li></ol>'
- const page=formatted(markup,cfg),clip=clipboardHtml(page)
+ const page=formatted(markup,cfg),clip=await clipboardHtml(page)
  assert(clip.includes('msEquation 12')&&clip.includes('font-style:italic;">x')&&clip.includes('font-style:normal;">9')&&clip.includes('m:degHide'))
  assert(!page.includes('msEquation')&&page.includes('>7. 说明</p>')&&page.includes('>8. 结论</p>')&&page.includes('<ol'))
  assert(exportName('# 论文 *设计*')==='论文 _设计.docx'&&exportName('无标题')==='转换文档.docx')
  })
- await test('剪贴板链接、图片尺寸和预览安全',()=>{
+ await test('求和、连乘、极限及上划线内的数字使用新罗马正体',async()=>{
+ const sample=String.raw`$$x[n,m]=\sum_{k=1}^K\gamma_k\exp\left(j2\pi(f_{b,k}nT_s+f_{d,k}mT_c)+j\varphi_k\right)+w[n,m]$$
+
+$$X=\sum_{m=0}^{M-1}\sum_{n=0}^{N-1}x[n,m]\,\exp(-j2\pi n)$$
+
+$$Y=\prod_{i=0}^{k-1}\frac{N-i}{N-i+2}\qquad z=3$$
+
+$\overline{\mathrm{SNR}}=15\text{ dB}$，$\lim_{n\to 1}x_n$，$94.6\%$。
+
+$$Y_0 \underset{H_0}{\overset{H_1}{\gtrless}} T$$
+
+$$a=1\quad b=2\qquad c=\frac{3}{4}$$`
+ const options={...cfg,latin:'Times New Roman'}
+ const page=formatted(await api('convert',{...build(sample,'html').args,cfg:options}),options)
+ const t=document.createElement('template');t.innerHTML=page
+ const formulas=all('math',t.content)
+ assert(formulas.length===8,'测试输入未全部解析')
+ officeCache.clear()
+ const mark=performance.now(),rich=await clipboardHtml(page)
+ report.times.complexCopy=Math.round(performance.now()-mark)
+ const groups=[...rich.matchAll(/<m:oMath>(.*?)<\/m:oMath>/gs)].map(m=>m[1])
+ assert(groups.length===8,'公式丢失 '+groups.length)
+ assert(groups[0].includes('<m:nary>')&&groups[0].includes('<m:sub>')&&groups[0].includes('<m:sup>'))
+ assert((groups[1].match(/<m:nary>/g)||[]).length===2&&groups[2].includes('<m:f>')&&groups[3].includes('<m:bar>'))
+ for(let i=0;i<groups.length;i++){
+  const runs=[...groups[i].matchAll(/<m:r>(.*?)<\/m:r>/gs)].map(x=>x[1])
+  const digits=runs.filter(run=>/>\d/.test(run))
+  assert(digits.length&&digits.every(r=>r.includes('<m:nor/>')&&r.includes("font-family:'Times New Roman'")&&r.includes('font-style:normal;')),'字体 '+i)
+  assert(!groups[i].includes('<m:t>'),'未转成 Word HTML')
+ }
+ const one=await clipboardHtml(formulas[0].outerHTML)
+ assert(one.includes(groups[0])&&one.includes('>2</span>')&&one.includes('>1</span>'),'单独复制求和公式')
+ const again=await clipboardHtml(page)
+ assert(rich===again,'重复复制内容发生变化')
+ const alternate=await clipboardHtml(formatted(await api('convert',build(sample,'html').args),{...options,latin:'Arial'}))
+ assert(alternate.includes("mso-ascii-font-family:'Arial'")&&!alternate.includes("mso-ascii-font-family:'Times New Roman'"),'缓存未隔离字体')
+ })
+ await test('剪贴板链接、图片尺寸和预览安全',async()=>{
  const page=formatted('<script>bad()</script><a href="https://example.com/">链接</a><a href="javascript:test()">危险</a><figure><img src="https://example.com/s.png" style="width:60pt" onerror="bad()" alt="图"><figcaption>图题</figcaption></figure>',cfg)
- const clip=clipboardHtml(page)
+ const clip=await clipboardHtml(page)
  assert(!/onerror|<script|<img| href=/.test(page)&&clip.includes('href="https://example.com/"')&&clip.includes('width="80"')&&clip.includes('md2word-figure-caption')&&!clip.includes('javascript:'))
  })
   cfg={...Object.values(config.presets)[1],resource:info.dir}
@@ -209,7 +246,8 @@ async function runTests(info){
  await test('切换批量结果及各自的同名图片',async()=>{
  const first=q('img').src;await readOutput(1);const second=q('img').src
  assert(first.startsWith('data:image/png')&&second.startsWith('data:image/png')&&first!==second)
- await readOutput(0);assert(q('img').src===first)
+ await Promise.all([readOutput(1),readOutput(0),readOutput(1),readOutput(0)])
+ assert(q('img').src===first&&output.doc===doneFiles[0].dst&&!reading&&!nextRead)
  const b=await batch();assert(b.skip===1&&b.ok===1&&doneFiles[0].dst.endsWith(' (3).docx'))
  })
  await test('多目录合并与含空格图片路径',async()=>{
@@ -260,12 +298,15 @@ async function runTests(info){
  await test('对照样本 '+item.name,async()=>{
   cfg={...item.cfg};overrides={};linked=false;output=null
   set(item.md)
+  const advanced=item.template?{template:item.template,toc:true,extra:'--number-sections'}:{}
   const source=build(item.md,'html')
+  Object.assign(source.args,advanced)
   const page=formatted(await api('convert',source.args),cfg)
-  const html=clipboardHtml(page)
-  const doc=await api('convert',{...build(item.md,'docx').args,dst:dir+caseIndex+'.docx',overwrite:true})
+  const html=await clipboardHtml(page)
+  const doc=await api('convert',{...build(item.md,'docx').args,...advanced,dst:dir+caseIndex+'.docx',overwrite:true})
   await api('fixture',{caseIndex,exported:doc,prepared:source.meta.text,page,html})
   if(item.name.includes('雷达全文')){
+   assert((html.match(/<m:oMath>/g)||[]).length===93,'全文含数字公式未完全转换')
    await run('convert')
    assert(all('math',activeFrame.contentDocument).length===141&&all('caption',activeFrame.contentDocument).length===2,'全文公式和题注')
    report.times[item.name+'页数']=all('.sheet',activeFrame.contentDocument).length

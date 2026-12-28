@@ -71,7 +71,7 @@ fn main() {
                 }
             } else {
                 rfd::MessageDialog::new()
-                    .set_title("MDWord Rust 试用版")
+                    .set_title("Markdown → Word 批量转换器")
                     .set_description(format!(
                         "启动失败，请检查文件、目录写入权限和磁盘空间。\n{e}"
                     ))

@@ -181,8 +181,47 @@ function formatted(raw,c){
  return template.innerHTML
 }
 
-// CF_HTML for Word. Fall back to the complete original MathML for structures
-// not represented here. Never flatten an unsupported equation to text.
+// Word may ignore MathML font declarations even when pasting with source
+// formatting. m:nor makes a run use its text face inside an editable equation.
+const mathEscape=value=>quote(value).replaceAll('--','&#45;&#45;')
+function mathRun(text,face,italic=false,bold=false){
+ const css="font-family:'"+face+"',serif;"+(bold?'font-weight:bold;':'')+
+  (/\d/.test(text)?"mso-ascii-font-family:'"+face+"';mso-hansi-font-family:'"+face+"';":'')+
+  'font-style:'+(italic?'italic':'normal')+';'
+ return '<m:r><m:rPr><m:nor/></m:rPr><span style="'+css+'">'+
+  mathEscape(text).replaceAll(' ','&#160;')+'</span></m:r>'
+}
+// The DOCX writer returns XML. Word's HTML importer expects HTML spans
+// instead of m:t. Only copy Office Math structure, never literal markup
+// from the document. Split mixed tokens so e.g. x2 keeps an upright 2.
+function officeFromXml(xml,face){
+ const ns='http://schemas.openxmlformats.org/officeDocument/2006/math'
+ const root=new DOMParser().parseFromString('<m:oMath xmlns:m="'+ns+'" xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'+xml+'</m:oMath>','application/xml').documentElement
+ if(root.namespaceURI!==ns)throw Error('Word 公式结构无效')
+ function render(node){
+  if(node.namespaceURI!==ns)return ''
+  const tag=node.localName
+  if(tag==='r'){
+   const children=Array.from(node.children)
+   const text=children.find(n=>n.localName==='t')?.textContent
+   if(text==null)throw Error('公式缺少文字')
+   const pr=children.find(n=>n.localName==='rPr')
+   const sty=pr?.getElementsByTagNameNS(ns,'sty')[0]?.getAttributeNS(ns,'val')
+   const normal=sty==='p'||sty==='b'||!!pr?.getElementsByTagNameNS(ns,'nor').length
+   const special=!!pr?.getElementsByTagNameNS(ns,'scr').length
+   return text.split(/([0-9]+(?:[.,][0-9]+)*%?)/).filter(Boolean).map(token=>{
+    if(/\d/.test(token))return mathRun(token,face,false,sty==='b'||sty==='bi')
+    if(!special&&/^[\p{L}%]+$/u.test(token))return mathRun(token,face,!normal,sty==='b'||sty==='bi')
+    return '<m:r>'+(pr?render(pr):'')+'<span>'+mathEscape(token).replaceAll(' ','&#160;')+'</span></m:r>'
+   }).join('')
+  }
+  const attrs=Array.from(node.attributes).filter(a=>a.namespaceURI===ns)
+   .map(a=>' m:'+a.localName+'="'+mathEscape(a.value)+'"').join('')
+  const content=Array.from(node.children,render).join('')
+  return '<m:'+tag+attrs+(content?'>'+content+'</m:'+tag+'>':'/>')
+ }
+ return Array.from(root.children,render).join('')
+}
 const mathParts={
  msub:['sSub','e','sub'],msup:['sSup','e','sup'],
  msubsup:['sSubSup','e','sub','sup'],mfrac:['f','num','den']
@@ -201,18 +240,17 @@ function officePart(el,face){
   if(args.length===kids.length)return '<m:'+name+'>'+args.map((a,i)=>'<m:'+a+'>'+part(kids[i])+'</m:'+a+'>').join('')+'</m:'+name+'>'
  }
  if(tag==='mspace'){
-  const w=el.getAttribute('width')
+  const w=(el.getAttribute('width')||'').replace(/\.0+em$/,'em')
   if(['0.167em','0.222em','0.278em','0.333em','1em','2em'].includes(w))
    return '<m:r><span>'+({'1em':'\u2003','2em':'\u2003\u2003','0.333em':'\u2004'}[w]||'\u2009')+'</span></m:r>'
  }
  const variant=el.getAttribute('mathvariant')
  if(kids.length||!['mn','mi','mo','mtext'].includes(tag)||variant&&variant!=='normal')throw Error('unsupported')
  const text=el.textContent,letters=/^\p{L}+$/u.test(text)
- let value=quote(text).replaceAll('--','&#45;&#45;')
+ const value=mathEscape(text)
+ if(/\d/.test(text))return mathRun(text,face)
  if(tag==='mo'||tag==='mi'&&!variant&&text!=='%'&&!letters)return '<m:r><span>'+value+'</span></m:r>'
- const slant=tag==='mi'&&!variant&&letters&&[...text].length===1?'italic':'normal'
- if(tag==='mtext')value=value.replaceAll(' ','&#160;')
- return '<m:r><m:rPr><m:nor/></m:rPr><span style="font-family:\''+face+'\',serif;font-style:'+slant+';">'+value+'</span></m:r>'
+ return mathRun(text,face,tag==='mi'&&!variant&&letters&&[...text].length===1)
 }
 function wordEquation(table){
  const cells=Array.from(table.rows[0]?.cells||[])
@@ -235,7 +273,49 @@ function wordEquation(table){
   paint(cell,'width:'+width+'%;mso-width-percent:'+width*10+';border:none;padding:0cm;vertical-align:middle;text-align:'+a+';'+nowrap)
  })
 }
-function clipboardHtml(html){
+// Cache only small results in this session. One IPC call per copy operation,
+// regardless of how many distinct complex formulas the user selected.
+const officeCache=new Map()
+async function officeBranches(root,latin){
+ const requests=new Map()
+ const branches=all('math',root).map((m,index)=>{
+  const num=m.querySelector('mn')||all('mi,mo,mtext',m).find(n=>/\d/.test(n.textContent))
+  if(!num)return ''
+  const style=num.getAttribute('style')||''
+  const face=config.options.latin.find(v=>style.includes(v))||latin
+  try{return officePart(m,face)}catch{
+   const tex=m.querySelector('annotation[encoding="application/x-tex"]')?.textContent
+   if(!tex)return ''
+   const kind=m.getAttribute('display')==='block'?'DisplayMath':'InlineMath'
+   const key=JSON.stringify([face,kind,tex])
+   if(officeCache.has(key))return officeCache.get(key)
+   if(!requests.has(key))requests.set(key,{kind,tex,face,indices:[]})
+   requests.get(key).indices.push(index)
+   return ''
+  }
+ })
+ if(!requests.size)return branches
+ const equations=Array.from(requests.values(),({kind,tex})=>({kind,tex}))
+ let parts
+ try{parts=await api('math',{equations})}catch{return branches}
+ let i=0
+ for(const [key,request] of requests){
+  const xml=parts[i++]
+  if(!xml)continue
+  try{
+   const html=officeFromXml(xml,request.face)
+   if(!html)continue
+   for(const index of request.indices)branches[index]=html
+   if(key.length+html.length<32768){
+    if(officeCache.size>=96)officeCache.delete(officeCache.keys().next().value)
+    officeCache.set(key,html)
+   }
+  }catch{/* Retain the original MathML for this expression only. */}
+ }
+ return branches
+}
+async function clipboardHtml(html,latin=cfg.latin){
+ if(!config.options.latin.includes(latin))latin='Times New Roman'
  const t=document.createElement('template')
  // A selected caption may be copied without its containing table.
  const fragment=/^\s*<caption\b/i.test(html)
@@ -270,13 +350,8 @@ function clipboardHtml(html){
   paint(p,(cell.getAttribute('style')||'').split('vertical-align:')[0]+'margin:0;')
   p.append(...cell.childNodes);cell.append(p)
  }
- if(!html.includes('<mn'))return t.innerHTML
- const branches=all('math',root).map(m=>{
-  const style=m.querySelector('mn')?.getAttribute('style')
-  const face=style&&config.options.latin.find(v=>style.includes(v))
-  if(!face)return ''
-  try{return officePart(m,face)}catch{return ''}
- })
+ if(!html.includes('<math'))return t.innerHTML
+ const branches=await officeBranches(root,latin)
  let index=0
  return t.innerHTML.replace(/<math\b[^>]*>.*?<\/math>/gs,original=>{
   const body=branches[index++]

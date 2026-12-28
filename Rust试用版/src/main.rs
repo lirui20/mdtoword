@@ -303,12 +303,12 @@ fn ready(app: tauri::AppHandle, report: String) {
 fn main() {
     if let Err(e) = runtime::init() {
         rfd::MessageDialog::new()
-            .set_title("MDWord Rust")
+            .set_title("Markdown → Word 批量转换器")
             .set_description(format!("无法创建便携数据目录，请检查写入权限。{e}"))
             .show();
         return;
     }
-    tauri::Builder::default()
+    let built = tauri::Builder::default()
         .setup(|app| {
             runtime::trace("webview-start");
             tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
@@ -318,18 +318,27 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![api, ready])
-        .build(tauri::generate_context!())
-        .expect("请检查系统 WebView2")
-        .run(|_, e| {
-            if matches!(e, tauri::RunEvent::Exit) {
-                // Complete an in-flight extraction if the first window closes
-                // immediately. This avoids leaving a partial cache file.
-                if std::env::var_os("MDWORD_PACKAGE").is_some() {
-                    let _ = runtime::pandoc();
-                }
-                cleanup()
+        .build(tauri::generate_context!());
+    let app = match built {
+        Ok(app) => app,
+        Err(error) => {
+            rfd::MessageDialog::new()
+                .set_title("Markdown → Word 批量转换器 启动失败")
+                .set_description(format!("无法启动窗口。请确认系统已安装 Microsoft Edge WebView2 运行时，并检查程序目录的写入权限。\n{error}"))
+                .show();
+            return;
+        }
+    };
+    app.run(|_, e| {
+        if matches!(e, tauri::RunEvent::Exit) {
+            // Complete an in-flight extraction if the first window closes
+            // immediately. This avoids leaving a partial cache file.
+            if std::env::var_os("MDWORD_PACKAGE").is_some() {
+                let _ = runtime::pandoc();
             }
-        })
+            cleanup()
+        }
+    })
 }
 
 #[cfg(test)]

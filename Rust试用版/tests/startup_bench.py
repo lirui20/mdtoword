@@ -23,7 +23,8 @@ def measure(exe,env):
     result={}
     found=[]
     def probe(h,_):
-        if not gui.IsWindowVisible(h) or 'Rust 试用版' not in gui.GetWindowText(h):return
+        # Both the current build and the archived comparison build use this prefix.
+        if not gui.IsWindowVisible(h) or not gui.GetWindowText(h).startswith('Markdown → Word 批量转换器'):return
         pid=proc.GetWindowThreadProcessId(h)[1]
         path=path_of(pid).lower()
         if path.startswith(root) and path.endswith('\\mdword-rust.exe'):
