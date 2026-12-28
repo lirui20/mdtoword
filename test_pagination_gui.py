@@ -594,6 +594,33 @@ def run():
               && !document.querySelector('main h3') && title.innerText.includes('不同检测算法');""")
         assert 'md2word-table-caption' in copies[-1][0] and '不同检测算法' in copies[-1][0]
         print("PASS table 2 with inline math, 10.5pt, centered, CF_HTML", flush=True)
+        numbered = "由表 2 数据可以得出以下定量结论：\n\n" + "\n".join(
+            f"{i}. **{title}**：含 $x_2=94.6$ 的正文" + "这段用于检查换行位置" * 9 + "。"
+            for i, title in enumerate(("均匀背景下的性能权衡", "多目标抗遮蔽能力", "杂波边缘抑制与实时性开销"), 1))
+        f.txt_md.SetValue(numbered)
+        f.btn_md_convert._emit()
+        yield from wait(lambda: not f.busy and '第' in card.note.Label)
+        positions = js("""return [...document.querySelectorAll('main .content > p')].slice(1).map(p=>{
+          const left=p.closest('.content').getBoundingClientRect().left;
+          const factor=p.getBoundingClientRect().width/p.offsetWidth;
+          const range=document.createRange();
+          range.selectNodeContents(p);
+          const rects=[...range.getClientRects()];
+          const first=rects[0];
+          const second=rects.find(r=>r.top>=first.bottom+1);
+          return [first,second].map(r=>r ? Math.round((r.left-left)/factor) : null);
+        })""")
+        print("Numbered paragraph first/second line offsets (px)",positions,flush=True)
+        assert positions == [[32,0]]*3, positions
+        assert js("""const ns=[...document.querySelectorAll("main .content math mn")];
+            return ns.length===6 && ns.every(e=>getComputedStyle(e).fontStyle==="normal" &&
+              getComputedStyle(e).fontFamily.includes("Times New Roman"));""")
+        assert copies[-1][0].count("<m:oMath>")==3
+        assert copies[-1][0].count('font-style:normal;">94.6</span>')==3
+        assert copies[-1][0].count('font-style:italic;">x</span>')==3
+        print("PASS upright Times New Roman numbers, CF_HTML native math",flush=True)
+        assert f.txt_md.GetValue()==numbered
+        assert copies[-1][0].count('text-indent:2em')==4 and '<ol' not in copies[-1][0]
         f.txt_md.SetValue(RADAR)
         card.btn_link._emit()
         yield from wait(ready)

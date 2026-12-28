@@ -4,7 +4,9 @@ import base64
 import html
 from html.parser import HTMLParser
 import re
-from thesis import DEFAULT, ALIGN, TABLES, note_paragraph
+import xml.etree.ElementTree as ET
+
+from thesis import DEFAULT, ALIGN, TABLES, LATIN, note_paragraph
 
 
 # Word 粘贴 HTML 时可能忽略 head 中的 CSS。排版写在各段本身，
@@ -129,6 +131,7 @@ class _PreviewParser(HTMLParser):
         self.tables = []
         self.caption_tag = None
         self.list_level = 0
+        self.decimal_list = None
         self.non_body_depth = 0
         self.math_depth = 0
         self.prose_style = None
@@ -157,8 +160,16 @@ class _PreviewParser(HTMLParser):
             return
         if tag not in self.tags:
             return
+        opening = len(self.parts)
         self.parts.append("<" + tag)
         attr = dict(attrs)
+        if (tag == "ol" and not self.list_level and not self.tables and not self.non_body_depth
+                and not self.in_references and attr.get("type", "1") == "1"
+                and re.fullmatch(r"-?[0-9]{1,9}", attr.get("start", "1") or "")):
+            self.decimal_list = (opening, int(attr.get("start", "1")))
+        elif tag in ("ol", "ul", "table", "pre", "blockquote", "figure", "div", "dl") or (
+                tag == "math" and attr.get("display") == "block"):
+            self.decimal_list = None
         if tag in ("ul", "ol"):
             self.list_level += 1
         if tag in self.non_body:
@@ -205,6 +216,10 @@ class _PreviewParser(HTMLParser):
                     self.parts.append(' mathsize="10.5pt"')
         if tag in ("mi", "mn"):
             style = f"font-family:'{self.cfg.latin}','Cambria Math',math;"
+            if tag == "mn" and not attr.get("mathvariant"):
+                # Word 读取 MathML 时忽略 CSS 的斜体设置，需显式指定数学样式。
+                self.parts.append(' mathvariant="normal"')
+                style += "font-style:normal;"
         if tag == "p" and (self.list_level or self.tables):
             style = self.block
         if tag in ("caption", "figcaption"):
@@ -263,6 +278,33 @@ class _PreviewParser(HTMLParser):
         if style:
             self.parts.append(' style="%s"' % style)
         self.parts.append(">")
+        if self.decimal_list and tag in ("ol", "li"):
+            # 合并起始标签，后面可在原位置替换，不移动链接和图片的预览索引。
+            self.parts[opening:] = ["".join(self.parts[opening:])]
+
+    def _numbered_prose(self):
+        """Word 导入 ol 会重新添加悬挂缩进。普通数字条目改用带原序号的正文段。"""
+        start, number = self.decimal_list
+        self.decimal_list = None
+        self.parts[start] = ""
+        align = self.cfg.body_alignment
+        attr = "" if align == "center" else f' align="{align}"'
+        paragraph = f'<p{attr} style="{self.block}{self.indent}text-align:{align};">'
+        loose = False
+        for i in range(start + 1, len(self.parts)):
+            if self.parts[i].startswith("<li "):
+                label = f"{number}. "
+                number += 1
+                j = i + 1
+                while j < len(self.parts) and not self.parts[j].strip():
+                    j += 1
+                loose = j < len(self.parts) and self.parts[j] == "<p"
+                self.parts[i] = "" if loose else paragraph + label
+                if loose:
+                    end = self.parts.index(">", j + 1)
+                    self.parts[end] += label
+            elif self.parts[i] == "</li>":
+                self.parts[i] = "" if loose else "</p>"
 
     def _finish_prose(self):
         # 一个段落会被行内公式、粗体和链接拆成多段，不能只凭第一个文本片段判断。
@@ -302,7 +344,10 @@ class _PreviewParser(HTMLParser):
                 self.tables.pop()
             if tag in ("ul", "ol"):
                 self.list_level = max(0, self.list_level - 1)
-            self.parts.append("</%s>" % tag)
+            if tag == "ol" and self.decimal_list:
+                self._numbered_prose()
+            else:
+                self.parts.append("</%s>" % tag)
 
     def handle_data(self, data):
         if not self.hidden:
@@ -502,8 +547,90 @@ def _word_caption(match):
             f'<span style="{chars}">{content}</span></p>' + (match["table"] or ""))
 
 
+# Word 粘贴 MathML 时会丢弃 font-family。用 Office 的公式分支保留数字字体，
+# 其他程序仍读取原始 MathML。仅转换能完整表示的结构，未知节点整式回退。
+_MATH_FRAGMENT = re.compile(r'<math\b[^>]*>.*?</math>', re.S)
+_MATH_ARGS = {
+    "msub": ("sSub", "e", "sub"), "msup": ("sSup", "e", "sup"),
+    "msubsup": ("sSubSup", "e", "sub", "sup"), "mfrac": ("f", "num", "den"),
+}
+
+
+def _office_math_part(node, face):
+    tag = node.tag.rsplit("}", 1)[-1]
+    if tag == "semantics" and len(node):
+        return _office_math_part(node[0], face)
+    if tag in ("math", "mrow", "msqrt"):
+        if (node.text or "").strip() or any((item.tail or "").strip() for item in node):
+            raise ValueError("保留混合内容")
+        # MathML 将根号内的多个子元素视作一行，Word 要求一个被开方数。
+        body = "".join(_office_math_part(item, face) for item in node)
+        if tag != "msqrt":
+            return body
+        return ('<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr>'
+                f'<m:deg/><m:e>{body}</m:e></m:rad>')
+    if tag == "mroot" and len(node) == 2:
+        return (f'<m:rad><m:deg>{_office_math_part(node[1], face)}</m:deg>'
+                f'<m:e>{_office_math_part(node[0], face)}</m:e></m:rad>')
+    if tag in _MATH_ARGS and "linethickness" not in node.attrib:
+        name, *args = _MATH_ARGS[tag]
+        if len(node) == len(args):
+            parts = "".join(f"<m:{a}>{_office_math_part(item, face)}</m:{a}>"
+                            for a, item in zip(args, node))
+            return f"<m:{name}>{parts}</m:{name}>"
+    if tag == "mspace":
+        width = node.get("width", "")
+        if width in ("0.167em", "0.222em", "0.278em", "0.333em", "1em", "2em"):
+            space = {"1em":"\u2003", "2em":"\u2003\u2003", "0.333em":"\u2004"}.get(width, "\u2009")
+            return f"<m:r><span>{space}</span></m:r>"
+    variant = node.get("mathvariant")
+    if len(node) or tag not in ("mn", "mi", "mo", "mtext") or variant not in (None, "normal"):
+        raise ValueError("保留原始 MathML")
+    text = node.text or ""
+    value = html.escape(text, quote=False).replace("--", "&#45;&#45;")
+    if tag == "mo" or (tag == "mi" and not variant and text != "%" and not text.isalpha()):
+        # 运算符沿用原生数学字形和间距，负号不能按变量处理。
+        return f"<m:r><span>{value}</span></m:r>"
+    italic = tag == "mi" and not variant and len(text) == 1 and text.isalpha()
+    slant = "italic" if italic else "normal"
+    # m:nor 让 Word 采用文字字体，仍是同一个可编辑公式的一部分。
+    if tag == "mtext":
+        value = value.replace(" ", "&#160;")
+    return ('<m:r><m:rPr><m:nor/></m:rPr>'
+            f'<span style="font-family:\'{face}\',serif;font-style:{slant};">{value}</span></m:r>')
+
+
+def _office_math(match):
+    source = match[0]
+    if "<mn " not in source:
+        return source
+    try:
+        root = ET.fromstring(source)
+        number = root.find(".//{*}mn")
+        style = number.get("style", "") if number is not None else ""
+        # 预览区选中复制后浏览器可能重新序列化引号。
+        face = next((name for name in LATIN if name in style), None)
+        if not face:
+            return source
+        runs = _office_math_part(root, face)
+    except (ValueError, ET.ParseError, RecursionError):
+        return source
+    return ('<!--[if gte msEquation 12]><m:oMath>' + runs +
+            '</m:oMath><![endif]--><![if !msEquation]>' + source + '<![endif]>')
+
+
 def word_clipboard_layout(document):
     """在生成 CF_HTML 偏移量之前补全 Word 粘贴时需要的表格和段落属性。"""
+    # 先识别编号公式行，再包裹 Office 条件注释，以免打断表格匹配。
+    document = _word_block_layout(document)
+    if "<mn " in document:
+        document = _MATH_FRAGMENT.sub(_office_math, document)
+        if "msEquation 12" in document:
+            document = document.replace("<html", '<html xmlns:m="http://schemas.microsoft.com/office/2004/12/omml"', 1)
+    return document
+
+
+def _word_block_layout(document):
     if "<caption" in document or "<figcaption" in document:
         document = _CAPTION_HTML.sub(_word_caption, document)
     if "<figure" in document:

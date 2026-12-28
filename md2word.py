@@ -81,7 +81,7 @@ from word_layout import apply_layout
 # --------------------------------------------------------------------------- #
 # 常量
 # --------------------------------------------------------------------------- #
-APP_TITLE = "Markdown → Word 批量转换器  v1.1.7"
+APP_TITLE = "Markdown → Word 批量转换器  v1.1.9"
 MD_EXTS = (".md", ".markdown", ".mdown", ".mkd", ".mkdn", ".mdwn", ".mdtxt", ".mdtext")
 
 

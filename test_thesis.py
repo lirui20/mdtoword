@@ -516,6 +516,123 @@ class ConversionTests(unittest.TestCase):
         self.assertIn('td align="right"', app.clipboard_html(raw, follow))
         self.assertIn('td align="center"', app.clipboard_html(raw))
 
+    def test_upright_digits_in_math(self):
+        from preview import copy_and_preview
+        sample = (r"**摘要：** 77 GHz，$P_{\mathrm{fa}} = 10^{-5}$，检测率 $94.6\%$，"
+                  r"提升 $16.4$，$4.2\times 10^{-1}$，$1.12\text{ dB}$。"
+                  "\n\n" r"式中：$N_{\mathrm{ref}}-k=6$，$x_2$ 是样本。")
+        src = self.root / "摘要.md"
+        src.write_text(sample, encoding="utf8")
+        for cfg in thesis.PRESETS.values():
+            self.opts.layout = cfg
+            raw = app._run_markdown_conversion([self.pandoc, src, "-t", "html", "--mathml",
+                "--wrap=none", *self.opts], settings=cfg).stdout
+            rich, page = copy_and_preview(raw, False, cfg)
+            data = app._build_cf_html(rich)
+            start, end = [int(re.search(k + br":(\d+)", data)[1])
+                          for k in (b"StartFragment", b"EndFragment")]
+            pasted = data[start:end].decode()
+            expected = ["10", "5", "94.6", "16.4", "4.2", "10", "1", "1.12", "6", "2"]
+            self.assertNotIn("msEquation", page)
+            self.assertIn('xmlns:m=', data[:start].decode())
+            for markup in (page, pasted):
+                tags = re.findall(r'<mn ([^>]+)>([^<]+)</mn>', markup)
+                self.assertEqual([v for _, v in tags], expected)
+                for style, _ in tags:
+                    self.assertIn("Times New Roman", style)
+                    self.assertIn('mathvariant="normal"', style)
+                    self.assertIn("font-style:normal", style)
+            native = re.findall(r"<m:oMath>(.*?)</m:oMath>", pasted)
+            self.assertEqual(len(native), 7)
+            self.assertIn("<m:sSup>", native[0])
+            self.assertIn("<m:sSub>", native[0])
+            self.assertIn("<m:sSub>", native[-1])
+            for letter in ("P", "N", "k", "x"):
+                self.assertIn(f'font-style:italic;">{letter}</span>', pasted)
+            self.assertIn('font-style:normal;">f</span>', native[0])
+            self.assertIn('font-style:normal;">%</span>', native[1])
+            self.assertEqual(re.findall(r"""<m:nor/></m:rPr><span style="font-family:'Times New Roman',serif;font-style:normal;">([0-9.]+)</span>""",
+                                        pasted), expected)
+            self.export(sample)
+            with ZipFile(self.dst) as z:
+                body = ET.fromstring(z.read("word/document.xml")).find(W+"body")
+            self.assertEqual(len(list(body.iter(M+"oMath"))), 7)
+            digits = []
+            variables = []
+            for run in body.iter(M+"r"):
+                value = run.findtext(M+"t")
+                if re.fullmatch("[0-9.]+", value):
+                    digits.append(value)
+                    self.assertIsNotNone(run.find(M+"rPr/"+M+"nor"))
+                    self.assertEqual(run.find(W+"rPr/"+W+"i").get(W+"val"), "0")
+                    fonts = run.find(W+"rPr/"+W+"rFonts")
+                    for key in ("ascii", "hAnsi"):
+                        self.assertEqual(fonts.get(W+key), "Times New Roman")
+                if value in ("P", "N", "k", "x"):
+                    variables.append(value)
+                    self.assertIsNone(run.find(M+"rPr/"+M+"nor"))
+                    self.assertIsNone(run.find(W+"rPr/"+W+"i"))
+            self.assertEqual(variables, ["P", "N", "k", "x"])
+            self.assertEqual(digits, expected)
+
+    def test_word_radicals_and_display_digits(self):
+        raw = ('<p><math><msqrt><mi>x</mi><mo>+</mo><mn>9</mn></msqrt></math></p>'
+               '<p><math display="block"><mroot><mn>8</mn><mn>3</mn></mroot></math></p>')
+        rich = app._build_cf_html(app.clipboard_html(raw)).decode()
+        self.assertEqual(rich.count("<m:rad>"), 2)
+        self.assertIn('<m:degHide m:val="1"/>', rich)
+        self.assertRegex(rich, r"<m:deg>.*?>3</span></m:r></m:deg><m:e>.*?>8</span>")
+        self.assertEqual(rich.count("<m:nor/>"), 4)
+
+    def test_numbered_prose_indent(self):
+        from preview import copy_and_preview
+        text = ("由表 2 数据可以得出以下定量结论：\n\n"
+                "7. **均匀背景下的性能权衡**：虚警率升至 $4.2\\times 10^{-1}$。\n"
+                "8. **多目标抗遮蔽能力**：检测概率为 $94.6\\%$。\n"
+                "9. **杂波边缘抑制与实时性开销**：计算时间较短。")
+        md = self.root / "编号段落.md"
+        md.write_text(text, encoding="utf8")
+        for cfg in (thesis.DEFAULT, thesis.HANDBOOK, dataclasses.replace(thesis.HANDBOOK, indent=0)):
+            self.opts.layout = cfg
+            raw = app._run_markdown_conversion([self.pandoc, md, "-t", "html", "--mathml",
+                "--wrap=none", *self.opts], settings=cfg).stdout
+            rich, page = copy_and_preview(raw, False, cfg)
+            for html in (page, app._build_cf_html(rich).decode()):
+                self.assertNotIn("<ol", html)
+                self.assertEqual(len(re.findall(fr'<p [^>]*text-indent:{cfg.indent}em;', html)), 4)
+                self.assertEqual(re.findall(r'>(\d+)\. <strong>', html), ["7","8","9"])
+                self.assertEqual(html.count("<math "), 2)
+            self.export(text + "\n\n- 无序项目\n\n# 参考文献\n\n7. 参考条目")
+            with ZipFile(self.dst) as z:
+                body = ET.fromstring(z.read("word/document.xml")).find(W+"body")
+                numbering = ET.fromstring(z.read("word/numbering.xml"))
+            numbers = {node.get(W+"numId"): node for node in numbering.findall(W+"num")}
+            for p in body.findall(W+"p")[1:4]:
+                pr = p.find(W+"pPr")
+                key = pr.find(W+"numPr/"+W+"numId").get(W+"val")
+                override = numbers[key].find(f"{W}lvlOverride[@{W}ilvl='0']")
+                self.assertEqual(override.find(W+"startOverride").get(W+"val"), "7")
+                level = override.find(W+"lvl")
+                self.assertEqual(level.find(W+"suff").get(W+"val"), "space")
+                for props in (pr,level.find(W+"pPr")):
+                    ind = props.find(W+"ind")
+                    self.assertIsNone(ind.get(W+"hanging"))
+                    self.assertEqual(ind.get(W+"left"), "0")
+                    self.assertEqual(ind.get(W+"firstLineChars"), str(cfg.indent*100))
+                self.assertEqual(pr.find(W+"jc").get(W+"val"), "both")
+                self.assertEqual(pr.find(W+"spacing").get(W+"line"), str(round(cfg.line*20)))
+            if cfg.handbook:
+                paragraphs = body.findall(W+"p")
+                for p in (paragraphs[4], paragraphs[6]):
+                    key = p.find(W+"pPr/"+W+"numPr/"+W+"numId").get(W+"val")
+                    self.assertIsNone(numbers[key].find(W+"lvlOverride/"+W+"lvl"))
+        loose = '<ol start="3"><li><p>首项</p><p>续段</p></li><li><p>第二项</p></li></ol>'
+        self.assertIn('>3. 首项</p>', app.clipboard_html(loose))
+        self.assertIn('>4. 第二项</p>', app.clipboard_html(loose))
+        for other in ('<ol><li>外层<ul><li>内层</li></ul></li></ol>',
+                      '<ol type="a"><li>字母</li></ol>', '<h1>参考文献</h1><ol><li>张三</li></ol>'):
+            self.assertIn("<ol", app.clipboard_html(other, thesis.HANDBOOK))
+
     def test_number_metadata(self):
         self.opts.layout = thesis.HANDBOOK
         self.opts.equations = thesis.EquationPlan({"2.": ("6.", 4)})

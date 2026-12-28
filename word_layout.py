@@ -1,4 +1,5 @@
 """将 Pandoc 输出的 Word 表格和段落对齐到程序预览，长度单位为 twip。"""
+from copy import deepcopy
 import re
 import unicodedata
 import xml.etree.ElementTree as ET
@@ -178,14 +179,28 @@ def _math_text(p, cfg, size=None):
         if token is None:
             continue
         latin = re.search("[A-Za-z0-9]", token.text or "")
-        if not latin and size is None:
+        if not latin and token.text != "%" and size is None:
             continue
         props = run.find(W+"rPr")
         if props is None:
             props = ET.Element(W+"rPr")
             run.insert(list(run).index(token), props)
-        if latin:
+        if latin or token.text == "%":
             _latin_font(child(props, "rFonts"), cfg.latin)
+            # Pandoc 分开写入变量、数值和运算符。Word 对缺省数学样式的
+            # 新罗马数字也会应用斜体，指数、下标和小数均需明确使用正体。
+            if size is None and re.fullmatch(r"[0-9.,%]+", token.text):
+                math_props = run.find(M+"rPr")
+                if math_props is None:
+                    math_props = ET.Element(M+"rPr")
+                    run.insert(0, math_props)
+                variant = math_props.find(M+"sty")
+                if variant is None or variant.get(M+"val") == "p":
+                    if variant is not None:
+                        math_props.remove(variant)
+                    if math_props.find(M+"nor") is None:
+                        ET.SubElement(math_props, M+"nor")
+                    child(props, "i", val=0)
         if size is not None:
             child(props, "sz", val=round(size*2))
 
@@ -384,6 +399,49 @@ def _references(body):
     return True
 
 
+def _numbered_body(files):
+    """保留 Word 自动序号，只为正文实际使用的十进制列表覆盖第一级缩进。"""
+    raw = files.get("word/numbering.xml")
+    if not raw:
+        return {}
+    root = ET.fromstring(raw)
+    levels = {node.get(W+"abstractNumId"): node.find(f"{W}lvl[@{W}ilvl='0']")
+              for node in root.findall(W+"abstractNum")}
+    result = {}
+    for num in root.findall(W+"num"):
+        ref = num.find(W+"abstractNumId")
+        level = levels.get(ref.get(W+"val")) if ref is not None else None
+        if level is None or level.find(f"{W}numFmt[@{W}val='decimal']") is None:
+            continue
+        result[num.get(W+"numId")] = (root, num, level)
+    return result
+
+
+def _first_line(pr, cfg):
+    ind = child(pr, "ind", left=0, leftChars=0, firstLineChars=cfg.indent*100,
+                firstLine=round(cfg.indent*cfg.size*20))
+    for key in ("hanging", "hangingChars"):
+        ind.attrib.pop(W+key, None)
+
+
+def _number_level(num, level, cfg):
+    # 不能直接改共享的 abstractNum，否则参考文献等其他列表也会受影响。
+    override = num.find(f"{W}lvlOverride[@{W}ilvl='0']")
+    if override is None:
+        override = ET.SubElement(num, W+"lvlOverride", {W+"ilvl": "0"})
+    local = override.find(W+"lvl")
+    if local is None:
+        local = deepcopy(level)
+        override.append(local)
+    suffix = local.find(W+"suff")
+    if suffix is None:
+        suffix = ET.Element(W+"suff")
+        local.insert(list(local).index(local.find(W+"lvlText")), suffix)
+    suffix.set(W+"val", "space")
+    _first_line(child(local, "pPr"), cfg)
+    _latin_font(child(child(local, "rPr"), "rFonts"), cfg.latin)
+
+
 def apply_layout(files, default, settings=None):
     """自定义模板沿用自己的版心和样式，校准公式与表格宽度。"""
     root = ET.fromstring(files["word/document.xml"])
@@ -420,6 +478,8 @@ def apply_layout(files, default, settings=None):
                 child(props, "keepNext")
                 child(props, "keepLines")
         in_references = False
+        numbered = _numbered_body(files) if body.find(W+"p/"+W+"pPr/"+W+"numPr") is not None else {}
+        updated = set()
         first_content = next((el for el in body if el.tag in (W+"p", W+"tbl")), None)
         for p in body:
             if p.tag != W+"p":
@@ -471,7 +531,22 @@ def apply_layout(files, default, settings=None):
                 child(pr, "spacing", before=100, after=100, line=240, lineRule="auto")
                 child(pr, "jc", val="center")
             elif pr.find(W + "numPr") is not None:
-                child(pr, "spacing", before=0, after=40, line=420, lineRule="atLeast")
+                numpr = pr.find(W+"numPr")
+                num_id = numpr.find(W+"numId")
+                key = num_id.get(W+"val") if num_id is not None else None
+                depth = numpr.find(W+"ilvl")
+                if (key in numbered and not in_references and (depth is None or depth.get(W+"val") == "0")
+                        and name in ("Compact", "BodyText", "Normal", "FirstParagraph")):
+                    if key not in updated:
+                        numbering_root, num, level = numbered[key]
+                        _number_level(num, level, cfg)
+                        updated.add(key)
+                    _first_line(pr, cfg)
+                    child(pr, "spacing", before=0, after=round(cfg.after*20), line=round(cfg.line*20),
+                          lineRule="exact" if cfg.fixed else "atLeast")
+                    child(pr, "jc", val="both" if cfg.body_alignment == "justify" else cfg.body_alignment)
+                else:
+                    child(pr, "spacing", before=0, after=40, line=420, lineRule="atLeast")
             else:
                 # BodyText 也被表格和列表样式继承。只对正文中有实际文字的段落
                 # 设置首行缩进和对齐，不影响独立公式或图片。
@@ -485,6 +560,8 @@ def apply_layout(files, default, settings=None):
                     if pr.find(W+"jc") is None:
                         align = cfg.body_alignment
                         child(pr, "jc", val="both" if align == "justify" else align)
+        if updated:
+            files["word/numbering.xml"] = _xml(numbering_root)
     else:
         page, margins = section.find(W + "pgSz"), section.find(W + "pgMar")
         if page is not None and margins is not None:
