@@ -24,7 +24,7 @@ fn md(file: &Path) -> bool {
             .unwrap_or("")
             .to_lowercase()
             .as_str(),
-        "md" | "markdown" | "mdown" | "mkd" | "mkdn" | "txt"
+        "md" | "markdown" | "mdown" | "mkd" | "mkdn" | "mdwn" | "mdtxt" | "mdtext" | "txt"
     )
 }
 fn pick(a: &V) -> Res<V> {
@@ -46,7 +46,7 @@ fn pick(a: &V) -> Res<V> {
         _ => Ok(json!(d
             .add_filter(
                 "Markdown",
-                &["md", "markdown", "mdown", "mkd", "mkdn", "txt"]
+                &["md", "markdown", "mdown", "mkd", "mkdn", "mdwn", "mdtxt", "mdtext", "txt"]
             )
             .pick_files()
             .unwrap_or_default())),
@@ -71,7 +71,8 @@ fn files(a: &V) -> Res<V> {
     Ok(json!(items))
 }
 fn plan(a: &V) -> Res<V> {
-    let mut used = HashSet::new();
+    let mut natural = Vec::new();
+    let mut reserved = HashSet::new();
     let mut out = Vec::new();
     for file in a["items"].as_array().ok_or("缺少输入")? {
         let src = Path::new(s(file, "src"));
@@ -94,35 +95,57 @@ fn plan(a: &V) -> Res<V> {
             return Err("请选择输出目录".into());
         }
         let stem = src.file_stem().ok_or("无效文件名")?.to_string_lossy();
-        let mut n = 1;
-        let mut dst = root.join(format!("{stem}.docx"));
-        while !used.insert(dst.to_string_lossy().to_lowercase()) {
-            n += 1;
-            dst = root.join(format!("{stem} ({n}).docx"));
+        let dst = root.join(format!("{stem}.docx"));
+        reserved.insert(dst.to_string_lossy().to_lowercase());
+        natural.push(dst);
+    }
+    let mut used = HashSet::new();
+    for mut dst in natural {
+        let renamed = !used.insert(dst.to_string_lossy().to_lowercase());
+        if renamed {
+            let stem = dst
+                .file_stem()
+                .ok_or("无效文件名")?
+                .to_string_lossy()
+                .to_string();
+            for i in 2usize.. {
+                dst.set_file_name(format!("{stem} ({i}).docx"));
+                let key = dst.to_string_lossy().to_lowercase();
+                if !reserved.contains(&key) && !dst.exists() && used.insert(key) {
+                    break;
+                }
+            }
         }
-        let overwrite = on(a, "overwrite") && n == 1;
-        out.push(json!({"dst":dst,"overwrite":overwrite,"skip":dst.exists()&&!overwrite}));
+        let overwrite = on(a, "overwrite") && !renamed;
+        out.push(json!({"dst":dst,"overwrite":overwrite,"renamed":renamed,"skip":dst.exists()&&!overwrite}));
     }
     Ok(json!(out))
 }
-fn copy(a: &V) -> Res<V> {
-    let html = s(a, "html");
-    let text = s(a, "text");
-    let mut data = Vec::new();
-    if !html.is_empty() {
-        let begin = "<html><head><meta charset=\"utf-8\"></head><body><!--StartFragment-->";
-        let end = "<!--EndFragment--></body></html>";
-        let header = |i: usize, j: usize, x: usize, y: usize| {
-            format!("Version:1.0\r\nStartHTML:{i:010}\r\nEndHTML:{j:010}\r\nStartFragment:{x:010}\r\nEndFragment:{y:010}\r\n")
-        };
-        let i = header(0, 0, 0, 0).len();
-        let x = i + begin.len();
-        let y = x + html.len();
-        data = format!("{}{begin}{html}{end}\0", header(i, y + end.len(), x, y)).into_bytes();
-        if &data[x..y] != html.as_bytes() {
-            return Err("剪贴板偏移量错误".into());
-        }
+fn rich_data(html: &str) -> Res<Vec<u8>> {
+    if html.is_empty() {
+        return Ok(vec![]);
     }
+    let begin = if html.contains("msEquation 12") {
+        r#"<html xmlns:m="http://schemas.microsoft.com/office/2004/12/omml" lang="zh-CN"><head><meta charset="utf-8"></head><body><!--StartFragment-->"#
+    } else {
+        r#"<html lang="zh-CN"><head><meta charset="utf-8"></head><body><!--StartFragment-->"#
+    };
+    let end = "<!--EndFragment--></body></html>";
+    let header = |i: usize, j: usize, x: usize, y: usize| {
+        format!("Version:0.9\r\nStartHTML:{i:010}\r\nEndHTML:{j:010}\r\nStartFragment:{x:010}\r\nEndFragment:{y:010}\r\n")
+    };
+    let i = header(0, 0, 0, 0).len();
+    let x = i + begin.len();
+    let y = x + html.len();
+    let data = format!("{}{begin}{html}{end}\0", header(i, y + end.len(), x, y)).into_bytes();
+    if &data[x..y] != html.as_bytes() {
+        return Err("剪贴板偏移量错误".into());
+    }
+    Ok(data)
+}
+fn copy(a: &V) -> Res<V> {
+    let text = s(a, "text");
+    let data = rich_data(s(a, "html"))?;
     if check_mode() {
         return Ok(json!(data.len()));
     }
@@ -164,22 +187,18 @@ fn handle(op: &str, a: V) -> Res<V> {
                 .map_err(err)?;
             Ok(V::Null)
         }
-        "help"
-            if [
-                "https://yjs.nchu.edu.cn/xzzq1/xszq/content_181758",
-                "https://jxjy.nchu.edu.cn/xljydt/content_150469",
-            ]
-            .contains(&s(&a, "src")) =>
-        {
-            Command::new("rundll32.exe")
-                .args(["url.dll,FileProtocolHandler", s(&a, "src")])
-                .spawn()
-                .map_err(err)?;
-            Ok(V::Null)
+        "stamp" if !p.as_os_str().is_empty() => {
+            let meta = fs::metadata(p).map_err(err)?;
+            Ok(json!(format!(
+                "{}:{:?}",
+                meta.len(),
+                meta.modified().map_err(err)?
+            )))
         }
+        "image_paths" => image_paths(&a),
         "init" => {
             if check_mode() {
-                Ok(json!({"verify":true,"dir":scratch()}))
+                Ok(json!({"verify":true,"dir":scratch(),"cases":qa_cases()?}))
             } else {
                 Ok(json!({"verify":false}))
             }
@@ -199,7 +218,27 @@ fn test_dir() -> PathBuf {
                 .to_owned()
         })
 }
+fn qa_cases() -> Res<V> {
+    let file = test_dir().join("cases.json");
+    if !file.is_file() {
+        return Ok(json!([]));
+    }
+    serde_json::from_str(&fs::read_to_string(file).map_err(err)?).map_err(err)
+}
 fn fixture(a: &V) -> Res<V> {
+    if let Some(idx) = a["caseIndex"].as_u64() {
+        let dir = test_dir().join("parity");
+        fs::create_dir_all(&dir).map_err(err)?;
+        let src = Path::new(s(a, "exported"));
+        if !src.starts_with(scratch()) || src.parent() != Some(scratch()) {
+            return Err("样本路径无效".into());
+        }
+        fs::copy(src, dir.join(format!("{idx}.docx"))).map_err(err)?;
+        fs::write(dir.join(format!("{idx}.bin")), rich_data(s(a, "html"))?).map_err(err)?;
+        fs::write(dir.join(format!("{idx}.html")), s(a, "page")).map_err(err)?;
+        fs::write(dir.join(format!("{idx}.md")), s(a, "prepared")).map_err(err)?;
+        return Ok(V::Null);
+    }
     let base = scratch();
     if let Some(p) = a["exported"].as_str() {
         let to = test_dir().join("validation.docx");
@@ -289,9 +328,39 @@ mod tests {
         }
         let b = plan(&files).unwrap();
         for i in 0..3 {
-            assert_eq!(b[i]["skip"], true);
-            assert_eq!(a[i]["dst"], b[i]["dst"]);
+            assert_eq!(b[i]["skip"], i == 0);
+            if i > 0 {
+                assert_ne!(a[i]["dst"], b[i]["dst"]);
+            }
         }
+    }
+    #[test]
+    fn preserve_natural_names_and_existing_files() {
+        let t = tempfile::tempdir().unwrap();
+        fs::write(t.path().join("A (3).docx"), b"old").unwrap();
+        let a=plan(&json!({"items":[{"src":"A.md"},{"src":"a.MD"},{"src":"A (2).md"},{"src":"A.txt"}],"dir":t.path(),"overwrite":true})).unwrap();
+        for (i, expected) in ["A.docx", "a (4).docx", "A (2).docx", "A (5).docx"]
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(Path::new(s(&a[i], "dst")), t.path().join(expected));
+            assert_eq!(a[i]["overwrite"], i % 2 == 0);
+        }
+    }
+    #[test]
+    fn offsets_include_math_namespace() {
+        let fragment = "表2　复制<!--[if gte msEquation 12]><m:oMath>γ</m:oMath><![endif]-->";
+        let data = rich_data(fragment).unwrap();
+        let label = String::from_utf8(data.clone()).unwrap();
+        let offsets: Vec<usize> = label
+            .lines()
+            .skip(1)
+            .take(4)
+            .map(|l| l.split_once(':').unwrap().1.parse().unwrap())
+            .collect();
+        assert!(label[offsets[0]..offsets[2]].contains("xmlns:m="));
+        assert_eq!(&data[offsets[2]..offsets[3]], fragment.as_bytes());
+        assert_eq!(offsets[1] + 1, data.len());
     }
     #[test]
     fn reject_parent() {

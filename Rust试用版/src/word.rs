@@ -1,4 +1,7 @@
+#[path = "wide.rs"]
+mod east_asian;
 use crate::engine::*;
+use east_asian::wide;
 use quick_xml::{escape::escape, events::Event, Reader};
 use serde_json::Value as V;
 use std::{
@@ -145,64 +148,206 @@ fn n(c: &V, k: &str) -> f64 {
 fn size(c: &V, k: &str) -> i32 {
     (n(c, k) * 2.).round() as i32
 }
-fn fonts(x: &mut X, cn: &str, en: &str, pt: i32, style: &str) {
-    let r = x.get("w:rPr");
-    let f = r.get("w:rFonts");
-    f.attrs.retain(|(k, _)| !k.ends_with("Theme"));
-    f.set("w:eastAsia", cn)
-        .set("w:ascii", en)
-        .set("w:hAnsi", en)
-        .set("w:cs", en);
-    if style.contains("加粗") {
-        r.val("w:b", 1)
+fn book(c: &V) -> bool {
+    s(c, "preset") == "本科毕业设计（论文）· 2019 手册"
+}
+fn latin(fonts: &mut X, face: &str) {
+    fonts
+        .attrs
+        .retain(|(k, _)| !matches!(k.as_str(), "w:asciiTheme" | "w:hAnsiTheme"));
+    fonts.set("w:ascii", face).set("w:hAnsi", face);
+}
+fn face(props: &mut X, cn: &str, en: &str, pt: i32) {
+    let fonts = props.get("w:rFonts");
+    fonts.attrs.retain(|(k, _)| k != "w:eastAsiaTheme");
+    latin(fonts, en);
+    fonts.set("w:eastAsia", cn);
+    props.val("w:sz", pt);
+}
+fn typeface(style: &mut X, c: &V, cn: &str, pt: i32, bold: bool) {
+    let r = style.get("w:rPr");
+    r.kids.clear();
+    face(r, cn, s(c, "latin"), pt);
+    if bold {
+        r.get("w:b");
     }
-    if style.contains("斜体") {
-        r.val("w:i", 1)
+    r.val("w:color", "000000");
+    last(r, "w:sz");
+}
+fn last(x: &mut X, tag: &str) {
+    if let Some(i) = x.kids.iter().position(|k| k.name == tag) {
+        let el = x.kids.remove(i);
+        x.kids.push(el);
     }
-    r.val("w:sz", pt);
-    r.val("w:szCs", pt);
+}
+fn spacing(pr: &mut X, before: i32, after: i32, line: i32, rule: &str) {
+    pr.get("w:spacing")
+        .set("w:before", before)
+        .set("w:after", after)
+        .set("w:line", line)
+        .set("w:lineRule", rule);
+}
+fn line(c: &V) -> i32 {
+    (n(c, "line") * 20.).round_ties_even() as i32
+}
+fn rule(c: &V) -> &'static str {
+    if on(c, "fixed") {
+        "exact"
+    } else {
+        "atLeast"
+    }
+}
+fn after(c: &V) -> i32 {
+    (n(c, "after") * 20.).round_ties_even() as i32
 }
 fn styles(x: &mut X, c: &V) {
-    for st in &mut x.kids {
-        let id = st.attr("w:styleId").to_string();
-        if id == "Normal" || id == "BodyText" || id == "FirstParagraph" || id == "Compact" {
-            fonts(st, s(c, "font"), s(c, "latin"), size(c, "size"), "");
-            st.get("w:rPr").val("w:color", "202B38");
-        } else if let Some(i) = id
+    let en = s(c, "latin");
+    x.each("w:rFonts", &mut |f| latin(f, en));
+    for st in x.kids.iter_mut().filter(|k| k.name == "w:style") {
+        let id = st.attr("w:styleId").to_owned();
+        let heading = id
             .strip_prefix("Heading")
-            .and_then(|x| x.parse::<usize>().ok())
-        {
-            let pt = match i {
-                1..=3 => size(c, &format!("h{i}")),
-                4 => 24,
-                5 => 22,
-                _ => 20,
-            };
-            let r = st.get("w:rPr");
-            r.attrs.clear();
-            r.kids.clear();
-            fonts(st, s(c, "heading"), s(c, "heading"), pt, "加粗");
-            st.get("w:rPr").val("w:color", "000000");
-            st.get("w:pPr")
-                .get("w:ind")
-                .set("w:firstLine", 0)
-                .set("w:firstLineChars", 0);
-        } else if id.ends_with("Caption") {
-            st.get("w:rPr").kids.clear();
-            fonts(
-                st,
-                s(c, "font"),
-                s(c, "latin"),
-                size(c, "caption"),
-                if on(c, "bold") { "加粗" } else { "" },
-            );
+            .and_then(|a| a.parse::<usize>().ok())
+            .filter(|i| (1..=9).contains(i));
+        match id.as_str() {
+            "Normal" => typeface(st, c, s(c, "font"), size(c, "size"), false),
+            "BodyText" | "FirstParagraph" | "Compact" => spacing(
+                st.get("w:pPr"),
+                0,
+                if id == "Compact" { 40 } else { after(c) },
+                line(c),
+                rule(c),
+            ),
+            "ImageCaption" | "TableCaption" | "Caption" => {
+                typeface(st, c, s(c, "font"), size(c, "caption"), on(c, "bold"))
+            }
+            "Table" => {
+                if let Some(row) = st
+                    .kids
+                    .iter_mut()
+                    .find(|v| v.name == "w:tblStylePr" && v.attr("w:type") == "firstRow")
+                {
+                    row.kids.clear();
+                    if s(c, "header_style").contains("加粗") {
+                        row.get("w:rPr").get("w:b");
+                    }
+                }
+            }
+            _ if id == "TitleChar"
+                || id == "SubtitleChar"
+                || id.starts_with("Heading") && id.ends_with("Char") =>
+            {
+                let fonts = st.get("w:rPr").get("w:rFonts");
+                fonts.attrs.retain(|(k, _)| k != "w:eastAsiaTheme");
+                fonts.set("w:eastAsia", s(c, "heading"));
+                latin(fonts, en);
+            }
+            _ if heading.is_some()
+                || matches!(
+                    id.as_str(),
+                    "Title" | "Subtitle" | "TOCHeading" | "AbstractTitle"
+                ) =>
+            {
+                let pr = st.get("w:pPr");
+                pr.get("w:ind")
+                    .set("w:firstLine", 0)
+                    .set("w:firstLineChars", 0);
+                if let Some(i) = heading.filter(|i| *i <= 6) {
+                    let pt = match i {
+                        1..=3 => size(c, &format!("h{i}")),
+                        4 => 24,
+                        5 => 22,
+                        _ => 20,
+                    };
+                    let (before, gap) = if book(c) && i <= 3 {
+                        (line(c) / 2, line(c) / 2)
+                    } else {
+                        (240, 120)
+                    };
+                    let h = if on(c, "fixed") {
+                        line(c)
+                    } else {
+                        (pt as f64 * 0.75).round_ties_even() as i32 * 20
+                    };
+                    spacing(pr, before, gap, h, rule(c));
+                    if book(c) {
+                        pr.val("w:jc", if i == 1 { "center" } else { "left" });
+                    }
+                    typeface(st, c, s(c, "heading"), pt, true);
+                } else {
+                    let rp = st.get("w:rPr");
+                    let fonts = rp.get("w:rFonts");
+                    fonts.attrs.clear();
+                    latin(fonts, en);
+                    fonts.set("w:eastAsia", s(c, "heading"));
+                    move_first(rp, "w:rFonts");
+                }
+                let pr = st.get("w:pPr");
+                for k in ["w:ind", "w:contextualSpacing", "w:jc", "w:outlineLvl"] {
+                    last(pr, k)
+                }
+            }
+            _ => {}
         }
     }
+}
+fn move_first(x: &mut X, tag: &str) {
+    if let Some(i) = x.kids.iter().position(|v| v.name == tag) {
+        let el = x.kids.remove(i);
+        x.kids.insert(0, el);
+    }
+}
+// Keep mathematical glyphs, fractions, radicals and operators in OMML.
+// Word otherwise italicises even decimals and exponents in a Latin typeface.
+fn math_text(x: &mut X, c: &V, pt: Option<i32>) {
+    x.each("m:r", &mut |r| {
+        let Some(token) = r.find("m:t") else { return };
+        let text = &token.txt;
+        let latin_text = text.bytes().any(|b| b.is_ascii_alphanumeric()) || text == "%";
+        if !latin_text && pt.is_none() {
+            return;
+        }
+        let number = !text.is_empty()
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b".,%".contains(&b));
+        if latin_text {
+            latin(r.get("w:rPr").get("w:rFonts"), s(c, "latin"));
+            if number && pt.is_none() {
+                let m = r.get("m:rPr");
+                if m.find("m:sty").is_none_or(|v| v.attr("m:val") == "p") {
+                    m.drop("m:sty");
+                    m.get("m:nor");
+                    r.get("w:rPr").val("w:i", 0)
+                }
+            }
+        }
+        if let Some(pt) = pt {
+            r.get("w:rPr").val("w:sz", pt)
+        }
+        move_first(r, "m:rPr")
+    });
+}
+fn small(x: &mut X, c: &V, caption: bool) {
+    let pt = if caption { size(c, "caption") } else { 21 };
+    math_text(x, c, Some(pt));
+    x.each("w:r", &mut |r| {
+        if r.find("w:t").is_none() {
+            return;
+        }
+        let props = r.get("w:rPr");
+        face(props, s(c, "font"), s(c, "latin"), pt);
+        if caption {
+            props.val("w:b", i32::from(on(c, "bold")));
+            props.val("w:szCs", pt)
+        }
+    });
 }
 fn align(t: &str) -> &str {
     match t {
         "左对齐" => "left",
         "右对齐" => "right",
+        "两端对齐" => "both",
         _ => "center",
     }
 }
@@ -213,80 +358,209 @@ fn eq(t: &X) -> bool {
     rows.next().is_none()
         && cells.len() == 3
         && cells[0].text().trim().is_empty()
+        && !cells[0].has("m:oMath")
         && cells[1].has("m:oMath")
-        && cells[2].text().trim().starts_with('(')
+        && cells[2]
+            .text()
+            .trim()
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .is_some_and(|s| !s.is_empty() && !s.contains(')'))
 }
-fn table(t: &mut X, c: &V, width: i32, default: bool) {
-    let equation = eq(t);
-    if !default && !equation {
-        return;
-    }
-    let num = t.find("w:tblGrid").map_or(0, |x| x.kids.len());
-    if num == 0 {
-        return;
-    }
-    let mut weights = vec![3.; num];
-    if equation && num == 3 {
-        weights = vec![8., 84., 8.]
+fn measure(x: &X) -> f64 {
+    if matches!(x.name.as_str(), "w:t" | "m:t") {
+        x.txt
+            .chars()
+            .map(|ch| if wide(ch) { 1. } else { 0.52 })
+            .sum()
     } else {
+        x.kids.iter().map(measure).sum()
+    }
+}
+fn widths(t: &X, total: i32, equation: bool) -> Vec<i32> {
+    let Some(grid) = t.find("w:tblGrid") else {
+        return vec![];
+    };
+    let mut weights: Vec<f64> = grid
+        .kids
+        .iter()
+        .map(|col| col.attr("w:w").parse().unwrap_or(0.))
+        .collect();
+    let num = weights.len();
+    if num == 0 || equation && num != 3 {
+        return vec![];
+    }
+    if equation {
+        weights = vec![8., 84., 8.]
+    } else if weights.iter().all(|w| *w == weights[0]) {
+        weights.fill(2.5);
         for row in t.kids.iter().filter(|x| x.name == "w:tr") {
-            for (i, cell) in row
-                .kids
-                .iter()
-                .filter(|x| x.name == "w:tc")
-                .take(num)
-                .enumerate()
-            {
-                let len = cell
-                    .text()
-                    .chars()
-                    .map(|x| if x.is_ascii() { 1 } else { 2 })
-                    .sum::<i32>()
-                    .min(36) as f64;
-                weights[i] = f64::max(weights[i], len.sqrt() * 2.0);
+            let cells: Vec<_> = row.kids.iter().filter(|v| v.name == "w:tc").collect();
+            if cells.len() != num {
+                continue;
+            }
+            let bold = if row.has("w:tblHeader") { 1.06 } else { 1. };
+            for (weight, cell) in weights.iter_mut().zip(cells) {
+                *weight = weight.max((measure(cell) * bold + 1.32).min(24.));
             }
         }
     }
     let sum: f64 = weights.iter().sum();
     let mut cols: Vec<i32> = weights
         .iter()
-        .map(|z| (*z * width as f64 / sum).round() as i32)
+        .map(|w| (*w * total as f64 / sum).round_ties_even() as i32)
         .collect();
-    cols[num - 1] += width - cols.iter().sum::<i32>();
-    for (i, el) in t.get("w:tblGrid").kids.iter_mut().enumerate() {
-        el.set("w:w", cols[i]);
+    let max = cols.iter().max().unwrap();
+    let widest = cols.iter().position(|n| n == max).unwrap();
+    cols[widest] += total - cols.iter().sum::<i32>();
+    cols
+}
+fn zero_indent(pr: &mut X) {
+    pr.get("w:ind")
+        .set("w:left", 0)
+        .set("w:right", 0)
+        .set("w:leftChars", 0)
+        .set("w:rightChars", 0)
+        .set("w:firstLine", 0)
+        .set("w:firstLineChars", 0);
+}
+fn cell_paragraph(p: &mut X, c: &V, head: bool) {
+    let pr = p.get("w:pPr");
+    if pr.find("w:numPr").is_none() {
+        pr.get("w:ind")
+            .set("w:left", 0)
+            .set("w:right", 0)
+            .set("w:firstLine", 0)
+            .set("w:firstLineChars", 0);
+    }
+    let alignment = s(c, if head { "header_align" } else { "cell_align" });
+    if alignment != "跟随 Markdown" {
+        pr.val("w:jc", align(alignment))
+    } else if pr.find("w:jc").is_none() {
+        pr.val("w:jc", if head { "center" } else { "left" })
+    }
+    let style = s(c, if head { "header_style" } else { "cell_style" });
+    let font = |k, b| {
+        if s(c, k) == "跟随正文" {
+            s(c, b)
+        } else {
+            s(c, k)
+        }
+    };
+    p.each("w:r", &mut |r| {
+        if r.find("w:t").is_none() {
+            return;
+        }
+        let pr = r.get("w:rPr");
+        face(
+            pr,
+            font("cell_font", "font"),
+            font("cell_latin", "latin"),
+            size(c, "cell"),
+        );
+        if style.contains("加粗") {
+            pr.val("w:b", 1)
+        }
+        if style.contains("斜体") {
+            pr.val("w:i", 1)
+        }
+    });
+    if book(c) {
+        math_text(p, c, Some(size(c, "cell")))
+    }
+}
+fn table(t: &mut X, c: &V, total: i32, default: bool) {
+    let equation = eq(t);
+    let template = !default && !equation;
+    if template {
+        if let Some(pref) = t.find("w:tblPr").and_then(|p| p.find("w:tblW")) {
+            let value = pref.attr("w:w").parse::<i32>().unwrap_or_default();
+            if value > 0
+                && match pref.attr("w:type") {
+                    "pct" => value <= 5000,
+                    "dxa" => value <= total,
+                    _ => false,
+                }
+            {
+                return;
+            }
+        }
+    }
+    let cols = widths(t, total, equation);
+    if cols.is_empty() {
+        return;
     }
     let pr = t.get("w:tblPr");
-    pr.get("w:tblW").set("w:type", "dxa").set("w:w", width);
-    pr.val("w:jc", "center");
-    pr.get("w:tblLayout").set("w:type", "fixed");
-    let grid = !equation && s(c, "table") == "普通网格";
-    let triple = !equation && s(c, "table") == "三线表";
-    let edges = [
-        "w:top",
-        "w:bottom",
-        "w:left",
-        "w:right",
-        "w:insideH",
-        "w:insideV",
-    ];
-    for edge in edges {
-        pr.get("w:tblBorders")
-            .get(edge)
-            .set("w:val", if grid { "single" } else { "nil" })
-            .set("w:sz", 6)
-            .set("w:color", "B8C3CF");
+    for tag in [
+        "w:tblW",
+        "w:jc",
+        "w:tblCellSpacing",
+        "w:tblInd",
+        "w:tblLayout",
+    ] {
+        pr.drop(tag)
     }
-    for edge in &edges[..4] {
-        pr.get("w:tblCellMar")
-            .get(edge)
-            .set("w:type", "dxa")
-            .set("w:w", if equation { 0 } else { 70 });
+    if !template {
+        pr.drop("w:tblBorders");
+        pr.drop("w:tblCellMar")
+    }
+    pr.get("w:tblW").set("w:type", "dxa").set("w:w", total);
+    pr.val("w:jc", "center");
+    for k in ["w:tblCellSpacing", "w:tblInd"] {
+        pr.get(k).set("w:type", "dxa").set("w:w", 0);
+    }
+    let triple = s(c, "table") == "三线表";
+    if !template && !equation {
+        let border = pr.get("w:tblBorders");
+        for edge in [
+            "w:top",
+            "w:left",
+            "w:bottom",
+            "w:right",
+            "w:insideH",
+            "w:insideV",
+        ] {
+            let side = border.get(edge);
+            if s(c, "table") == "普通网格" {
+                side.set("w:val", "single")
+                    .set("w:sz", 6)
+                    .set("w:color", "B8C3CF");
+            } else if triple && matches!(edge, "w:top" | "w:bottom") {
+                side.set("w:val", "single")
+                    .set("w:sz", 12)
+                    .set("w:color", "000000");
+            } else {
+                side.set("w:val", "nil");
+            }
+        }
+    }
+    pr.get("w:tblLayout").set("w:type", "fixed");
+    if !template {
+        let pad = if triple { 60 } else { 150 };
+        for (k, v) in [
+            ("w:top", 80),
+            ("w:left", pad),
+            ("w:bottom", 80),
+            ("w:right", pad),
+        ] {
+            pr.get("w:tblCellMar")
+                .get(k)
+                .set("w:type", "dxa")
+                .set("w:w", if equation { 0 } else { v });
+        }
+    }
+    last(pr, "w:tblLook");
+    for (el, width) in t.get("w:tblGrid").kids.iter_mut().zip(&cols) {
+        el.set("w:w", width);
     }
     let rows = t.kids.iter().filter(|x| x.name == "w:tr").count();
     for (i, row) in t.kids.iter_mut().filter(|x| x.name == "w:tr").enumerate() {
         let head = row.has("w:tblHeader");
-        row.get("w:trPr").get("w:cantSplit");
+        if default {
+            let rp = row.get("w:trPr");
+            rp.get("w:cantSplit");
+            move_first(rp, "w:cantSplit")
+        }
         let mut col = 0usize;
         for cell in row.kids.iter_mut().filter(|x| x.name == "w:tc") {
             let tc = cell.get("w:tcPr");
@@ -294,10 +568,28 @@ fn table(t: &mut X, c: &V, width: i32, default: bool) {
                 .find("w:gridSpan")
                 .and_then(|v| v.attr("w:val").parse().ok())
                 .unwrap_or(1usize);
-            let end = col.saturating_add(span).min(num);
+            let end = col.saturating_add(span).min(cols.len());
             tc.get("w:tcW")
                 .set("w:type", "dxa")
                 .set("w:w", cols[col..end].iter().sum::<i32>());
+            move_first(tc, "w:tcW");
+            if template {
+                col = end;
+                continue;
+            }
+            if !equation && s(c, "table") != "普通网格" {
+                tc.drop("w:tcBorders");
+                if triple && head && i + 1 < rows {
+                    tc.get("w:tcBorders")
+                        .get("w:bottom")
+                        .set("w:val", "single")
+                        .set("w:sz", 6)
+                        .set("w:color", "000000");
+                }
+            }
+            if equation && col == 2 {
+                tc.val("w:noWrap", 1)
+            }
             tc.val(
                 "w:vAlign",
                 if equation {
@@ -310,58 +602,21 @@ fn table(t: &mut X, c: &V, width: i32, default: bool) {
                     }
                 },
             );
-            tc.drop("w:shd");
-            if !grid {
-                for edge in &edges[..4] {
-                    let outer =
-                        (*edge == "w:top" && i == 0) || (*edge == "w:bottom" && i + 1 == rows);
-                    let line = triple && (outer || (*edge == "w:bottom" && head));
-                    tc.get("w:tcBorders")
-                        .get(edge)
-                        .set("w:val", if line { "single" } else { "nil" })
-                        .set("w:sz", if outer { 12 } else { 6 })
-                        .set("w:color", "000000");
-                }
-            }
-            if equation && col == 2 {
-                tc.val("w:noWrap", 1)
-            }
             for p in cell.kids.iter_mut().filter(|x| x.name == "w:p") {
-                let pr = p.get("w:pPr");
-                pr.get("w:spacing")
-                    .set("w:before", 0)
-                    .set("w:after", 0)
-                    .set("w:line", if equation { 420 } else { size(c, "cell") * 14 })
-                    .set("w:lineRule", "atLeast");
-                pr.get("w:ind")
-                    .set("w:firstLine", 0)
-                    .set("w:firstLineChars", 0);
-                let a = s(c, if head { "header_align" } else { "cell_align" });
-                if equation {
-                    pr.val("w:jc", ["left", "center", "right"][col.min(2)])
-                } else {
-                    if a != "跟随 Markdown" {
-                        pr.val("w:jc", align(a))
+                if default && book(c) {
+                    spacing(p.get("w:pPr"), 0, 0, 240, "auto");
+                    if equation {
+                        small(p, c, false)
                     }
-                    let style = s(c, if head { "header_style" } else { "cell_style" });
-                    let font = |k, b| {
-                        if s(c, k) == "跟随正文" {
-                            s(c, b)
-                        } else {
-                            s(c, k)
-                        }
-                    };
-                    p.each("w:r", &mut |r| {
-                        if r.has("w:t") {
-                            fonts(
-                                r,
-                                font("cell_font", "font"),
-                                font("cell_latin", "latin"),
-                                size(c, "cell"),
-                                style,
-                            )
-                        }
-                    });
+                } else {
+                    spacing(p.get("w:pPr"), 0, 0, 420, "atLeast")
+                }
+                if equation {
+                    let pr = p.get("w:pPr");
+                    zero_indent(pr);
+                    pr.val("w:jc", ["left", "center", "right"][col.min(2)]);
+                } else {
+                    cell_paragraph(p, c, head)
                 }
             }
             col = end;
@@ -373,7 +628,10 @@ fn references(body: &mut X) -> Res<()> {
     let mut targets = HashMap::new();
     body.each("w:hyperlink", &mut |l| {
         let key = l.attr("w:anchor").to_owned();
-        if key.starts_with("MDWref") && key[6..].chars().all(|x| x.is_ascii_digit()) {
+        if key.len() > 6
+            && key.starts_with("MDWref")
+            && key[6..].chars().all(|x| x.is_ascii_digit())
+        {
             let val = l.text();
             targets.insert(val, key.clone());
             l.name = "w:fldSimple".into();
@@ -394,7 +652,15 @@ fn references(body: &mut X) -> Res<()> {
         let all = p.text();
         let Some((val, key)) = targets
             .iter()
-            .filter(|(k, _)| all.as_str() == k.as_str() || all.starts_with(&format!("{k} ")))
+            .filter(|(k, _)| {
+                all.strip_prefix(k.as_str()).is_some_and(|suffix| {
+                    suffix.is_empty()
+                        || !suffix.starts_with([
+                            '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '-', '－', '．',
+                            '–', '—',
+                        ])
+                })
+            })
             .max_by_key(|(k, _)| k.len())
         else {
             return;
@@ -454,177 +720,339 @@ fn references(body: &mut X) -> Res<()> {
     }
     Ok(())
 }
-fn document(x: &mut X, c: &V, default: bool) -> Res<()> {
+fn first_line(pr: &mut X, c: &V) {
+    let indent = pr.get("w:ind");
+    indent
+        .attrs
+        .retain(|(k, _)| !matches!(k.as_str(), "w:hanging" | "w:hangingChars"));
+    indent
+        .set("w:left", 0)
+        .set("w:leftChars", 0)
+        .set("w:firstLineChars", n(c, "indent") as i32 * 100)
+        .set("w:firstLine", n(c, "indent") as i32 * size(c, "size") * 10);
+}
+// Only override decimal lists actually used in normal prose, never the
+// shared abstract definition (other lists may use it for references).
+fn decimal_levels(numbers: &X) -> HashMap<String, X> {
+    let mut levels = HashMap::new();
+    for def in numbers.kids.iter().filter(|x| x.name == "w:abstractNum") {
+        if let Some(level) = def
+            .kids
+            .iter()
+            .find(|x| x.name == "w:lvl" && x.attr("w:ilvl") == "0")
+        {
+            if level
+                .find("w:numFmt")
+                .is_some_and(|x| x.attr("w:val") == "decimal")
+            {
+                levels.insert(def.attr("w:abstractNumId"), level);
+            }
+        }
+    }
+    let mut map = HashMap::new();
+    for num in numbers.kids.iter().filter(|x| x.name == "w:num") {
+        if let Some(level) = num
+            .find("w:abstractNumId")
+            .and_then(|x| levels.get(x.attr("w:val")))
+        {
+            map.insert(num.attr("w:numId").to_owned(), (*level).clone());
+        }
+    }
+    map
+}
+fn level_override(num: &mut X, base: &X, c: &V) {
+    let find = num
+        .kids
+        .iter()
+        .position(|v| v.name == "w:lvlOverride" && v.attr("w:ilvl") == "0");
+    let i = find.unwrap_or_else(|| {
+        let mut local = X::new("w:lvlOverride");
+        local.set("w:ilvl", 0);
+        num.kids.push(local);
+        num.kids.len() - 1
+    });
+    let local = &mut num.kids[i];
+    if local.find("w:lvl").is_none() {
+        local.kids.push(base.clone())
+    }
+    let level = local.get("w:lvl");
+    if level.find("w:suff").is_none() {
+        let i = level
+            .kids
+            .iter()
+            .position(|v| v.name == "w:lvlText")
+            .unwrap_or(level.kids.len());
+        level.kids.insert(i, X::new("w:suff"));
+    }
+    level.val("w:suff", "space");
+    first_line(level.get("w:pPr"), c);
+    if level.find("w:rPr").is_none() {
+        level.kids.push(X::new("w:rPr"))
+    }
+    latin(level.get("w:rPr").get("w:rFonts"), s(c, "latin"));
+}
+fn note(text: &str) -> bool {
+    let text = text.trim();
+    ["式中", "数据来源", "图中数据来源", "表中数据来源"]
+        .iter()
+        .any(|p| {
+            text.strip_prefix(p)
+                .is_some_and(|rest| rest.trim_start().starts_with(['：', ':']))
+        })
+        && text
+            .find(['。', '！', '？', '!', '?'])
+            .is_none_or(|i| text[i..].chars().count() == 1)
+}
+fn paragraph(
+    p: &mut X,
+    c: &V,
+    refs: &mut bool,
+    first: bool,
+    follow: bool,
+    levels: &HashMap<String, X>,
+    used: &mut std::collections::HashSet<String>,
+) {
+    let st = p.style().to_owned();
+    let text = p.text();
+    let plain = text.trim();
+    let standalone = p.find("m:oMathPara").is_some();
+    let pic = p.has("w:drawing") && plain.is_empty();
+    let body = matches!(st.as_str(), "FirstParagraph" | "BodyText" | "Normal");
+    if book(c) && st == "Heading1" {
+        let title: String = text.split_whitespace().collect();
+        *refs = title == "参考文献";
+        if *refs || title == "致谢" {
+            p.each("w:r", &mut |r| r.get("w:rPr").val("w:b", 0))
+        }
+    }
+    if follow && !standalone && !plain.is_empty() && plain.chars().count() <= 60 && !p.has("w:br") {
+        p.get("w:pPr").get("w:keepNext");
+        p.get("w:pPr").get("w:keepLines");
+    }
+    let pr = p.get("w:pPr");
+    if on(c, "chapter_break") && st == "Heading1" && !first {
+        pr.get("w:pageBreakBefore");
+    }
+    if matches!(st.as_str(), "ImageCaption" | "TableCaption" | "Caption") {
+        pr.val("w:jc", "center");
+        zero_indent(pr);
+        if book(c) {
+            spacing(pr, 80, 80, 240, "auto")
+        } else {
+            spacing(pr, 80, 80, line(c), "atLeast")
+        }
+        if st == "TableCaption" {
+            pr.get("w:keepNext");
+        }
+    } else if pic {
+        pr.val("w:jc", align(s(c, "align")));
+        pr.get("w:spacing")
+            .set("w:line", 240)
+            .set("w:lineRule", "auto");
+        pr.get("w:ind")
+            .set("w:firstLine", 0)
+            .set("w:firstLineChars", 0);
+        pr.get("w:keepNext");
+    } else if book(c)
+        && (body || st == "Compact" || st == "Bibliography")
+        && !text.is_empty()
+        && (*refs || note(&text))
+    {
+        if *refs {
+            spacing(pr, 0, 0, line(c), "exact")
+        } else {
+            spacing(pr, 0, 0, 240, "auto")
+        }
+        if pr.find("w:numPr").is_none() {
+            let indent = if plain.starts_with("式中") { 2 } else { 0 };
+            pr.get("w:ind")
+                .set("w:firstLineChars", indent * 100)
+                .set("w:firstLine", indent * 210);
+            pr.val("w:jc", if *refs { "both" } else { "left" });
+        }
+        small(p, c, false);
+    } else if standalone {
+        pr.get("w:keepLines");
+        spacing(pr, 100, 100, 240, "auto");
+        pr.val("w:jc", "center");
+        if book(c) {
+            math_text(p, c, Some(21))
+        }
+    } else if let Some(num) = pr.find("w:numPr") {
+        let key = num.find("w:numId").map_or("", |v| v.attr("w:val"));
+        let top = num.find("w:ilvl").is_none_or(|v| v.attr("w:val") == "0");
+        if !*refs && top && (body || st == "Compact") && levels.contains_key(key) {
+            used.insert(key.to_owned());
+            first_line(pr, c);
+            spacing(pr, 0, after(c), line(c), rule(c));
+            pr.val("w:jc", align(s(c, "body_align")));
+        } else {
+            spacing(pr, 0, 40, 420, "atLeast")
+        }
+    } else if body && !plain.is_empty() {
+        let indent = n(c, "indent") as i32;
+        pr.get("w:ind")
+            .set("w:firstLineChars", indent * 100)
+            .set("w:firstLine", indent * size(c, "size") * 10);
+        spacing(pr, 0, after(c), line(c), rule(c));
+        if pr.find("w:jc").is_none() {
+            pr.val("w:jc", align(s(c, "body_align")))
+        }
+    }
+}
+fn document(x: &mut X, c: &V, default: bool, numbers: Option<&mut X>) -> Res<()> {
     let body = x.get("w:body");
     let mut width = 8306;
     if default {
         let sec = body.get("w:sectPr");
         sec.get("w:pgSz").set("w:w", 11906).set("w:h", 16838);
         let margins = sec.get("w:pgMar");
+        margins.set("w:header", 850).set("w:footer", 992);
         width = 11906;
         for k in ["top", "bottom", "left", "right", "gutter"] {
-            let d = (n(c, k) * 1440. / 2.54).round() as i32;
+            let d = (n(c, k) * 1440. / 2.54).round_ties_even() as i32;
             margins.set(&format!("w:{k}"), d);
             if !matches!(k, "top" | "bottom") {
                 width -= d
             }
         }
-        if width < 1400 {
-            return Err("页边距过宽，请调整版心".into());
-        }
-        let lim = (width as f64 * 635. * n(c, "image") / 100.) as i64;
-        for tag in ["wp:extent", "a:ext"] {
-            body.each(tag, &mut |v| {
+        math_text(body, c, None);
+        let lim = width as i64 * 635 * n(c, "image") as i64 / 100;
+        body.each("w:drawing", &mut |drawing| {
+            let mut size = None;
+            drawing.each("wp:extent", &mut |v| {
                 let w = v.attr("cx").parse::<i64>().unwrap_or(0);
                 let h = v.attr("cy").parse::<i64>().unwrap_or(0);
-                if w > lim {
-                    v.set("cx", lim).set("cy", h.saturating_mul(lim) / w);
+                if w > lim && w > 0 {
+                    let height = (h as f64 * lim as f64 / w as f64).round_ties_even() as i64;
+                    v.set("cx", lim).set("cy", height);
+                    size = Some(height);
                 }
-            })
-        }
-        let mut i = 0;
-        while i + 1 < body.kids.len() {
-            if body.kids[i].name == "w:tbl"
-                && !eq(&body.kids[i])
-                && body.kids[i + 1].style() == "TableCaption"
-            {
-                body.kids.swap(i, i + 1)
+            });
+            if let Some(h) = size {
+                drawing.each("a:xfrm", &mut |trans| {
+                    if trans.find("a:ext").is_some() {
+                        trans.get("a:ext").set("cx", lim).set("cy", h);
+                    }
+                });
             }
-            i += 1
-        }
+        });
+        let levels = numbers.as_deref().map(decimal_levels).unwrap_or_default();
+        let mut used = std::collections::HashSet::new();
+        let mut refs = false;
+        let first = body
+            .kids
+            .iter()
+            .position(|x| matches!(x.name.as_str(), "w:tbl" | "w:p"));
         for i in 0..body.kids.len() {
-            let follow = body
-                .kids
-                .get(i + 1)
-                .is_some_and(|x| x.has("m:oMathPara") || eq(x));
-            let p = &mut body.kids[i];
-            if p.name != "w:p" {
+            if body.kids[i].name != "w:p" {
                 continue;
             }
-            let st = p.style().to_string();
-            let len = p.text().chars().count();
-            let pic = p.has("w:drawing");
-            let math = p.has("m:oMathPara");
-            let list = p.has("w:numPr");
-            let pr = p.get("w:pPr");
-            if follow && len > 0 && len <= 60 {
-                pr.val("w:keepNext", 1)
-            }
-            let heading = st.starts_with("Heading");
-            let caption = st.ends_with("Caption");
-            if !list
-                && (pic
-                    || math
-                    || caption
-                    || heading
-                    || matches!(st.as_str(), "Normal" | "BodyText" | "FirstParagraph"))
-            {
-                let indent = if pic || math || caption || heading {
-                    0
-                } else {
-                    n(c, "indent") as i32
-                };
-                pr.get("w:ind")
-                    .set("w:firstLineChars", indent * 100)
-                    .set("w:firstLine", indent * size(c, "size") * 10);
-                if pic {
-                    pr.val("w:jc", align(s(c, "align")));
-                    pr.val("w:keepNext", 1)
-                }
-                if caption || math {
-                    pr.val("w:jc", "center")
-                }
-                if st == "TableCaption" {
-                    pr.val("w:keepNext", 1)
-                }
-                if heading {
-                    if i > 0 && st == "Heading1" && on(c, "chapter_break") {
-                        pr.val("w:pageBreakBefore", 1)
-                    }
-                    pr.val("w:keepNext", 1);
-                    let (before, after) = if s(c, "preset").contains("研究生") {
-                        match st.as_str() {
-                            "Heading1" => (600, 720),
-                            "Heading2" => (360, 480),
-                            _ => (240, 300),
-                        }
-                    } else {
-                        (240, 120)
-                    };
-                    pr.get("w:spacing")
-                        .set("w:before", before)
-                        .set("w:after", after)
-                        .set("w:lineRule", "auto")
-                        .set("w:line", 300);
-                } else {
-                    pr.get("w:spacing")
-                        .set("w:before", if caption { 80 } else { 0 })
-                        .set(
-                            "w:after",
-                            if caption {
-                                80
-                            } else {
-                                (n(c, "after") * 20.) as i32
-                            },
-                        )
-                        .set("w:line", (n(c, "line") * 20.) as i32)
-                        .set(
-                            "w:lineRule",
-                            if !pic && !math && !caption && on(c, "fixed") {
-                                "exact"
-                            } else {
-                                "atLeast"
-                            },
-                        );
-                }
-                if caption {
-                    p.each("w:r", &mut |r| {
-                        fonts(
-                            r,
-                            s(c, "font"),
-                            s(c, "latin"),
-                            size(c, "caption"),
-                            if on(c, "bold") { "加粗" } else { "" },
-                        )
-                    });
+            let follow = body.kids.get(i + 1).is_some_and(|x| match x.name.as_str() {
+                "w:p" => x.find("m:oMathPara").is_some(),
+                "w:tbl" => eq(x),
+                _ => false,
+            });
+            paragraph(
+                &mut body.kids[i],
+                c,
+                &mut refs,
+                Some(i) == first,
+                follow,
+                &levels,
+                &mut used,
+            );
+        }
+        if let Some(numbers) = numbers {
+            for num in numbers.kids.iter_mut().filter(|x| x.name == "w:num") {
+                let id = num.attr("w:numId");
+                if used.contains(id) {
+                    level_override(num, &levels[id], c)
                 }
             }
         }
+    } else if let Some(sec) = body.find("w:sectPr") {
+        if let (Some(page), Some(m)) = (sec.find("w:pgSz"), sec.find("w:pgMar")) {
+            width = page.attr("w:w").parse::<i32>().unwrap_or(11906)
+                - m.attr("w:left").parse::<i32>().unwrap_or(1800)
+                - m.attr("w:right").parse::<i32>().unwrap_or(1800)
+                - m.attr("w:gutter").parse::<i32>().unwrap_or_default();
+        }
     }
-    body.each("w:tbl", &mut |t| table(t, c, width, default));
-    references(body)
+    if width <= 0 {
+        return Err("页边距过宽，请调整版心".into());
+    }
+    for tbl in body.kids.iter_mut().filter(|v| v.name == "w:tbl") {
+        table(tbl, c, width, default)
+    }
+    references(body)?;
+    if default {
+        for p in body.kids.iter_mut().filter(|p| {
+            p.name == "w:p" && matches!(p.style(), "ImageCaption" | "TableCaption" | "Caption")
+        }) {
+            small(p, c, true)
+        }
+    }
+    Ok(())
+}
+fn xml(x: &X) -> String {
+    let mut data = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>");
+    x.dump(&mut data);
+    data
 }
 pub fn layout(input: &Path, output: &Path, c: &V, default: bool) -> Res<()> {
     let mut z = ZipArchive::new(File::open(input).map_err(err)?).map_err(err)?;
     let mut dest = ZipWriter::new(File::create(output).map_err(err)?);
+    let mut part = |name: &str| -> Res<X> {
+        let mut text = String::new();
+        z.by_name(name)
+            .map_err(err)?
+            .read_to_string(&mut text)
+            .map_err(err)?;
+        X::read(&text)
+    };
+    let mut doc = part("word/document.xml")?;
+    let mut numbers =
+        if default && doc.has("w:numPr") && z.index_for_name("word/numbering.xml").is_some() {
+            let mut raw = String::new();
+            z.by_name("word/numbering.xml")
+                .map_err(err)?
+                .read_to_string(&mut raw)
+                .map_err(err)?;
+            Some(X::read(&raw)?)
+        } else {
+            None
+        };
+    document(&mut doc, c, default, numbers.as_mut())?;
     for i in 0..z.len() {
         let mut file = z.by_index(i).map_err(err)?;
         let name = file.name().to_owned();
-        if name != "word/document.xml"
-            && (!default || !matches!(name.as_str(), "word/styles.xml" | "word/settings.xml"))
-        {
-            dest.raw_copy_file(file).map_err(err)?;
-            continue;
-        }
-        let mut xml = String::new();
-        file.read_to_string(&mut xml).map_err(err)?;
-        if name.ends_with("settings.xml") {
-            if !xml.contains("compatibilityMode") {
-                xml=xml.replacen("<w:rsids",r#"<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat><w:rsids"#,1)
+        let data = match name.as_str() {
+            "word/document.xml" => xml(&doc),
+            "word/numbering.xml" if numbers.is_some() => xml(numbers.as_ref().unwrap()),
+            "word/styles.xml" if default => {
+                let mut data = String::new();
+                file.read_to_string(&mut data).map_err(err)?;
+                let mut root = X::read(&data)?;
+                styles(&mut root, c);
+                xml(&root)
             }
-        } else {
-            let mut root = X::read(&xml)?;
-            if name.ends_with("styles.xml") {
-                styles(&mut root, c)
-            } else {
-                document(&mut root, c, default)?
+            "word/settings.xml" if default => {
+                let mut data = String::new();
+                file.read_to_string(&mut data).map_err(err)?;
+                if !data.contains("compatibilityMode") {
+                    data=data.replacen("<w:rsids",r#"<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat><w:rsids"#,1)
+                }
+                data
             }
-            xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>");
-            root.dump(&mut xml);
-        }
+            _ => {
+                dest.raw_copy_file(file).map_err(err)?;
+                continue;
+            }
+        };
         dest.start_file(name, SimpleFileOptions::default())
             .map_err(err)?;
-        dest.write_all(xml.as_bytes()).map_err(err)?;
+        dest.write_all(data.as_bytes()).map_err(err)?;
     }
     dest.finish().map_err(err)?;
     Ok(())

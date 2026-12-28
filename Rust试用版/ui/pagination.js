@@ -250,11 +250,13 @@ window.startPreview = () => {
         if (cell && !cell.closest(".md2word-equation")) {
           const lines = old.split("\n");
           const row = cell.parentNode.rowIndex;
-          const r = row === 0 ? 0 : row + 1;
+          // 手写表题可能在表格前，行号从真实表头开始计算。
+          const header = lines.findIndex(line=>/^\s*\|/.test(line));
+          const r = header + (row === 0 ? 0 : row + 1);
           const line = lines[r] || "";
           const stops = [...line.matchAll(/\|/g)].map(m=>m.index);
           if (/^\s*\|/.test(line) && /\|\s*$/.test(line) && !line.includes("\\|")
-              && stops.length === cell.parentNode.cells.length + 1 && /^\s*\|/.test(lines[0])) {
+              && stops.length === cell.parentNode.cells.length + 1 && header >= 0) {
             const col = cell.cellIndex;
             const offset = r ? lines.slice(0,r).join("\n").length + 1 : 0;
             begin = offset + stops[col] + 1;
@@ -262,7 +264,8 @@ window.startPreview = () => {
           }
         }
         const target = event.target.closest("math");
-        const initial = target || (cell && !cell.closest(".md2word-equation") ? cell : box).querySelector("math");
+        const caption = event.target.closest("caption,figcaption");
+        const initial = target || (caption || (cell && !cell.closest(".md2word-equation") ? cell : box)).querySelector("math");
         // 相邻公式没有空行时，按点中的公式定位，避免把邻近公式一并交给编辑框。
         if (target?.getAttribute("display") === "block" && !begin && end === old.length) {
           const displayed = Array.from(box.querySelectorAll('math[display="block"]'));
@@ -456,9 +459,11 @@ window.startPreview = () => {
     shell.style.tableLayout = "fixed";
     if (widths.length) {
       const cols = document.createElement("colgroup");
+      // 使用相对列宽，选区复制到更窄的 Word 版心时也能等比缩放。
+      const total = widths.reduce((a,b)=>a+b,0) || 1;
       for (const width of widths) {
         const col = document.createElement("col");
-        col.style.width = width + "px";
+        col.style.width = (100 * width / total) + "%";
         cols.append(col);
       }
       shell.append(cols);
@@ -597,10 +602,11 @@ window.startPreview = () => {
     let frag=r.cloneContents();
     for (let el=element(r.commonAncestorContainer); el && el!==main && !el.classList.contains("content"); el=el.parentElement) {
       if (el.matches("td,th")) break;
-      if (el.matches("p,li,ul,ol,em,strong,b,i,code,pre,blockquote,h1,h2,h3,h4,h5,h6,tr,tbody,thead,tfoot,table")) {
+      if (el.matches("p,li,ul,ol,em,strong,b,i,code,pre,blockquote,h1,h2,h3,h4,h5,h6,tr,tbody,thead,tfoot,table,caption,figcaption")) {
         const parent=el.cloneNode(false);
         parent.append(frag);
         frag=parent;
+        if (el.matches("caption,figcaption")) break;
       }
     }
     wrap.append(frag);

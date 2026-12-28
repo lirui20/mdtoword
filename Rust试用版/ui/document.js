@@ -8,26 +8,120 @@ const cnNum=s=>{
  if('十百'.includes(ch)){num+=(d||1)*(ch==='十'?10:100);d=0}else d='零一二三四五六七八九'.indexOf(ch)
  }return num+d
 }
+function splitBullets(line){
+ if(line.includes('|')||!line.includes(' * ')&&!line.includes(' • '))return line
+ const tokens=/(\x60+).*?\1|(\${1,2})(?:\\.|[^$\\])+\2|\\\(.*?\\\)|\\\[.*?\\\]|(?<bullet>(?<=\s)[*•](?=\s+\S))/g
+ const cuts=Array.from(line.matchAll(tokens)).filter(m=>m.groups.bullet).map(m=>m.index)
+ if(!cuts.length)return line
+ const prefix=line.slice(0,cuts[0]).trimEnd()
+ if(!prefix||!(line[cuts[0]]==='•'||line.slice(cuts[0]+1).trimStart().startsWith('**')||
+    cuts.length>=2&&(/([：:。]|\*\*|\$\$)$/.test(prefix)||/^[*-] /.test(prefix))))return line
+ return [prefix,...cuts.map((a,i)=>'* '+line.slice(a+1,cuts[i+1]).trim())].join('\n')
+}
 function cleanAI(text){
- let fence=null
- return text.split('\n').map(line=>{
- if(fence){if(line.trim().endsWith(fence))fence=null;return line}
- const m=line.match(/^ {0,3}(\x60{3,}|~{3,}|\$\$|\\\[)/)
- if(m){if(!line.trim().slice(m[1].length).endsWith(m[1]==='\\['?'\\]':m[1]))fence=m[1]==='\\['?'\\]':m[1];return line}
- if(/^(?:    |\t)/.test(line))return line
- line=line.replace(/^( {0,3})[•●]\s+/,'$1* ').replace(/^( *)(?:\\?\*){2}\s*(.+?[：:])\s*(?:\\?\*){2}/,'$1**$2**')
- if(/[：:](?:\*\*)?\s+[*•●]\s/.test(line)&&!line.includes('$'))line=line.replace(/\s+[*•●]\s+/g,'\n* ')
- return line
- }).join('\n').replace(/([^\n])\n---\s*\n(?=\*\*)/g,'$1\n\n---\n\n')
+ if(!/[*•●]/.test(text))return text
+ const lines=text.split('\n'),open=/^ {0,3}(\x60{3,}|~{3,})/
+ let fence=null,mathEnd=null
+ for(let i=0;i<lines.length;i++){
+  const line=lines[i]
+  if(fence){if(fence.test(line))fence=null;continue}
+  if(mathEnd){if(line.includes(mathEnd))mathEnd=null;continue}
+  if((line.match(/\$\$/g)||[]).length%2){mathEnd='$$';continue}
+  if(line.includes('\\[')&&!line.includes('\\]')){mathEnd='\\]';continue}
+  const m=line.match(open)
+  if(m){fence=new RegExp('^ {0,3}'+m[1][0]+'{'+m[1].length+',}\\s*$');continue}
+  if(/^(?:    |\t)/.test(line))continue
+  lines[i]=splitBullets(line.replace(/^( {0,3})[•●]\s+/,'$1* '))
+  if(!/^ {0,3}(\*\*|\\\*\\\*)/.test(lines[i]))continue
+  lines[i]=lines[i].replace(/^( {0,3})(\*\*|\\\*\\\*)[ \t　]*([^*\\\r\n]{1,40}?[：:])[ \t　]*\2/,'$1**$3**')
+  let before=i-1
+  while(before>=0&&!lines[before].trim())before--
+  if(lines[before]?.trim()!=='---')continue
+  if(before===i-1)lines[i]='\n'+lines[i]
+  for(let j=i+1;j<lines.length&&lines[j].trim()&&!open.test(lines[j]);j++){
+   if(lines[j].trim()==='---'){lines[j]='\n---';break}
+  }
+ }
+ return lines.join('\n')
+}
+const captionNumber=/^([图表])\s*(\d+(?:[-.－–—．]\d+)*)/
+function plainCaption(line){
+ const s=line.trim().replace(/^#{1,6}[ \t]+/,'')
+ for(const mark of ['**','__'])if(s.startsWith(mark)&&s.endsWith(mark)&&s.split(mark).length===3)return s.slice(2,-2).trim()
+ return s.replace(/^(\*\*|__)([图表]\s*\d+(?:[-.－–—．]\d+)*[：:]?)\1/,'$2')
+}
+function manualCaption(line,kind){
+ if(!line||/^(    |\t)/.test(line))return null
+ const title=plainCaption(line),m=title.match(captionNumber)
+ if(!m||m[1]!==kind)return null
+ const tail=title.slice(m[0].length).replace(/(?<!\\)\$[^$\n]+(?<!\\)\$|\\\(.*?\\\)/gs,'□')
+ return !tail.trim()||/[。！？!?；;]/.test(tail)||/^\s*(所示|列出|给出|展示|显示|说明了|可见|中的|为本|是本|中[的可]|和表|与表)/.test(tail)?null:title
+}
+const protectedRanges=text=>Array.from(text.matchAll(tokenRE)).filter(m=>m.groups.eq||m.groups.code).map(m=>[m.index,m.index+m[0].length])
+// Associate a caption with its table/figure before splitting the editable source.
+function captionGroups(text,protectedSpans){
+ if(!text.includes('|')&&!text.includes('!['))return []
+ const lines=text.split('\n'),starts=[0],groups=[]
+ for(const line of lines)starts.push(starts.at(-1)+line.length+1)
+ const spans=protectedSpans||protectedRanges(text)
+ const begins=i=>lines[i]?.includes('|')&&lines[i+1]?.includes('|')&&/^\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?$/.test(lines[i+1].trim())
+ const standard=i=>/^(?:Table)?:[ \t]/.test(lines[i]||'')
+ const next=(i,d=1)=>{do{i+=d}while(i>=0&&i<lines.length&&!lines[i].trim());return i}
+ let cursor=0
+ for(let i=0;i<lines.length;i++){
+  const line=lines[i],image=line.trimStart().startsWith('![')
+  if(!image&&!begins(i-1))continue
+  while(cursor<spans.length&&spans[cursor][1]<=starts[i])cursor++
+  if(spans[cursor]?.[0]<=starts[i])continue
+  let a=i,b=i,replacement
+  if(image){
+   const m=line.match(/^ {0,3}!\[([^\]]*)\](\(.+\)(?:\{[^}]*\})?)\s*$/)
+   if(!m)continue
+   b=next(i)
+   const title=manualCaption(lines[b],'图')
+   if(!title||title.includes(']')||m[1]&&!title.endsWith(m[1]))continue
+   replacement='!['+title+']'+m[2]
+  }else{
+   a--
+   while(lines[b+1]?.includes('|'))b++
+   let prev=next(a,-1),after=next(b)
+   if(starts[prev]<groups.at(-1)?.[1])prev=-1
+   const table=lines.slice(a,b+1).join('\n')
+   if(standard(prev)){replacement=lines[prev]+'\n\n'+table;a=prev}
+   else if(standard(after)&&!manualCaption(lines[prev],'表')){b=after;replacement=lines.slice(a,b+1).join('\n')}
+   else{
+    let title=manualCaption(lines[prev],'表')
+    if(title)a=prev
+    else{
+     if(begins(next(after)))continue
+     title=manualCaption(lines[after],'表');b=after
+    }
+    if(!title)continue
+    replacement=': '+title+'\n\n'+table
+   }
+   if(a&&lines[a-1].trim()&&!lines[a-1].startsWith(':::'))replacement='\n'+replacement
+  }
+  if(!groups.length||starts[a]>=groups.at(-1)[1])groups.push([starts[a],starts[b]+lines[b].length,replacement])
+ }
+ return groups
+}
+function normalizeCaptions(text){
+ let pos=0,out=''
+ for(const [start,end,caption] of captionGroups(text)){
+  out+=text.slice(pos,start)+caption;pos=end
+ }
+ return out+text.slice(pos)
 }
 function blocks(text){
- const protectedSpans=Array.from(text.matchAll(tokenRE)).filter(m=>m.groups.eq||m.groups.code)
+ const protectedSpans=protectedRanges(text)
+ protectedSpans.push(...captionGroups(text,protectedSpans))
+ protectedSpans.sort((x,y)=>x[0]-y[0])
  let i=0,a=0,line=1,last=0,out=[]
  const add=b=>{if(text.slice(a,b).trim()){line+=text.slice(last,a).split('\n').length-1;last=a;out.push({a,b,line,raw:text.slice(a,b)})}}
  for(const m of text.matchAll(/\n(?:[ \t]*\n)+/g)){
- while(i<protectedSpans.length&&protectedSpans[i].index+protectedSpans[i][0].length<=m.index)i++
+ while(i<protectedSpans.length&&protectedSpans[i][1]<=m.index)i++
  const end=m.index+m[0].length
- if(i<protectedSpans.length&&protectedSpans[i].index<=m.index||/^(?:Table)?:[ \t]/.test(text.slice(end,end+8)))continue
+ if(i<protectedSpans.length&&protectedSpans[i][0]<=m.index||protectedSpans[i]?.[0]!==end&&/^(?:Table)?:[ \t]/.test(text.slice(end,end+8)))continue
  add(m.index);a=end
  }
  add(text.length);return out
@@ -35,7 +129,7 @@ function blocks(text){
 function prepare(source,c,overrides={},mode='html'){
  const edit=mode==='edit', docx=mode==='docx',auto=c.numbering!=='保留原编号'
  const spans=edit?blocks(source):[]
- const text=cleanAI(edit?spans.map((b,i)=>'::::: {.mdw-'+i+'}\n\n'+b.raw+'\n\n:::::').join('\n\n'):source)
+ const text=normalizeCaptions(cleanAI(edit?spans.map((b,i)=>'::::: {.mdw-'+i+'}\n\n'+b.raw+'\n\n:::::').join('\n\n'):source.replace(/\r\n/g,'\n')))
  const series={},issues=[],refs=[],targets=new Map(),changes=[],seen=new Set(),lastSeq={},manual=new Set()
  const tokens=Array.from(text.matchAll(tokenRE))
  if(!auto)for(const m of tokens)if(m.groups.eq||/^ *(?:\x60+|~+)math/.test(m[0]))for(const t of m[0].matchAll(/\\tag\s*\{([^{}]+)\}/g))manual.add(t[1].trim())
@@ -46,7 +140,7 @@ function prepare(source,c,overrides={},mode='html'){
  const problem=msg=>issues.push({line,msg:'第 '+line+' 行，'+msg})
  if(g.head){
  const h=raw.replace(/^#\s+/,'').trim()
- if(['摘要','目录','致谢','参考文献','附录','Abstract'].includes(h))continue
+ if(['摘要','目录','致谢','参考文献','附录','Abstract'].includes(h.replace(/\s/g,'')))continue
  const a=h.match(/^(?:第\s*)?(\d+)(?=[章节.、\s]|$)/),b=h.match(/^第\s*([零〇一二三四五六七八九十百两]+)\s*章/)
  chap=a?+a[1]:b?cnNum(b[1]):chap+1
  if(c.caption_chapters)fig=tbl=0
@@ -65,18 +159,25 @@ function prepare(source,c,overrides={},mode='html'){
  if(tags.length>1||tags[0]==='')problem('编号为空或存在多个编号')
  if(!auto&&!tags.length&&!labels.length)continue
  let no=tags[0]
+ if(!auto){
+  while(!no&&manual.has(String(count)))count++
+  no=no||String(count);count++
+ }
  if(no){
- if(seen.has(no))problem('公式编号 ('+no+') 重复')
- seen.add(no)
- const z=no.match(/^(.*?)(\d+)$/)
- if(z){if(+z[2]>lastSeq[z[1]]+1)problem('公式编号跳至 '+no);lastSeq[z[1]]=+z[2]}
+  if(seen.has(no))problem('公式编号 ('+no+') 重复')
+  seen.add(no)
+  const z=no.match(/^(.*?)(\d{1,12})$/)
+  if(z){
+   if(+z[2]>lastSeq[z[1]]+1)problem('公式编号跳至 '+no)
+   lastSeq[z[1]]=+z[2]
+   if(!auto&&!z[1])count=Math.max(count,+z[2]+1)
+  }
  }
  if(auto){
- const key=c.numbering==='按章编号'?String(c.chapter_mode==='自定义章节号'?c.chapter:chap||1)+(c.separator.startsWith('点号')?'.':'-'):''
- const gr=series[key]??={prefix:overrides[key]?.prefix??key,start:overrides[key]?.start??c.start,count:0}
- no=gr.prefix+(gr.start+gr.count++)
- }else if(!no){while(manual.has(String(count)))count++;no=String(count++)}
- else count=Math.max(count+1,Number(no)+1||0)
+  const key=c.numbering==='按章编号'?String(c.chapter_mode==='自定义章节号'?c.chapter:chap||1)+(c.separator.startsWith('点号')?'.':'-'):''
+  const gr=series[key]??={prefix:overrides[key]?.prefix??key,start:overrides[key]?.start??c.start,count:0}
+  no=gr.prefix+(gr.start+gr.count++)
+ }
  value='('+no+')'
  out=raw.replace(/\\label\s*\{[^{}]+\}/g,'')
  if(auto||!tags[0]){
@@ -87,11 +188,16 @@ function prepare(source,c,overrides={},mode='html'){
  }else{
  labels=Array.from(raw.matchAll(/\{#((?:fig|tbl):[-\w.:\u4e00-\u9fff]+)\}/g),x=>x[1])
  if(!c.figures&&!labels.length)continue
- const label=g.fig?'图':'表',num=(c.caption_chapters?(chap||1)+'-':'')+(g.fig?++fig:++tbl)
- const title=(g.fig?g.alt:raw.replace(/^ *(?:Table)?:\s*/,'')).replace(/\{#(?:fig|tbl):[^}]+\}/g,'').trim()
- const prior=title.match(/^[图表]\s*\d+(?:[-.]\d+)*/)
- value=prior?prior[0]:label+num
- const cap=prior?title:value+'  '+title
+ const book=c.preset===config.handbook,label=g.fig?'图':'表'
+ const num=(c.caption_chapters?(chap||1)+(book?'.':'-'):'')+(g.fig?++fig:++tbl)
+ let title=plainCaption((g.fig?g.alt:raw.replace(/^ *(?:Table)?:\s*/,'')).replace(/\{#(?:fig|tbl):[^}]+\}/g,''))
+ const prior=title.match(captionNumber)
+ const known=prior&&prior[1]===label
+ value=known?prior[0]:label+num
+ if(known&&book){
+  value=label+prior[2];title=title.slice(prior[0].length).replace(/^[ \t　:：]+/,'')
+ }
+ const cap=known&&!book?title:(value+(book?'　':'  ')+title).trimEnd()
  out=g.fig?'!['+cap+raw.slice(raw.indexOf(']')).replace(/\{#fig:[^}]+\}/g,''):': '+cap
  }
  for(const key of labels){if(targets.has(key))problem('标签重复 '+key);targets.set(key,value)}
@@ -136,81 +242,3 @@ function formula(text,caret){
  return {tex,kind:m.groups.inline?'InlineMath':'DisplayMath'}
 }
 
-function formatted(raw,c){
- const t=document.createElement('template');t.innerHTML=raw
- const root=t.content
- const allowed=new Set('p br h1 h2 h3 h4 h5 h6 div span section article header footer nav strong b i em u s del ins mark small sub sup a blockquote pre code kbd ol ul li dl dt dd figure figcaption table caption colgroup col thead tbody tfoot tr th td math semantics annotation mrow mi mn mo mtext mspace ms mfrac msqrt mroot mstyle merror mpadded mphantom menclose msub msup msubsup munder mover munderover mmultiscripts mprescripts none mtable mtr mtd mfenced img'.split(' '))
- for(const el of all('*',root)){
- const tag=el.localName
- if(!allowed.has(tag)){el.remove();continue}
- const cls=el.getAttribute('class')||'',url=el.getAttribute('src')||'',align=el.style?.textAlign
- for(const a of Array.from(el.attributes))if(!/^(?:start|colspan|rowspan|display|mathvariant|mathsize|stretchy|fence|separator|symmetric|largeop|movablelimits|accent|accentunder|linethickness|notation|encoding|columnalign|rowalign|xmlns|alt|scriptlevel|displaystyle)$/.test(a.name))el.removeAttribute(a.name)
- if(/^(mdw-\d+|md2word-equation|mdw-ref)$/.test(cls))el.setAttribute('class',cls)
- if(tag==='math')el.setAttribute('xmlns','http://www.w3.org/1998/Math/MathML')
- if(tag==='img'){
- if(!/^data:image\/(png|gif|jpeg|bmp|webp|jpg);base64,/i.test(url)){el.replaceWith(document.createTextNode('[图片：'+el.alt+']'));continue}
- el.src=url;el.style.maxWidth=c.image+'%'
- }
- if(['left','right','center'].includes(align))el.style.textAlign=align
- }
- const font="font-family:'"+c.latin+"','"+c.font+"',serif;font-size:"+c.size+"pt;color:#202b38;"
- const align=x=>({'左对齐':'left','右对齐':'right','居中':'center'}[x]||'center')
- for(const p of all('p,li,figcaption,caption',root)){
- const cap=p.matches('figcaption,caption')||p.closest('figcaption,caption')
- const pic=p.querySelector('img'),eq=p.querySelector('math[display=block]')
- const a=pic?align(c.align):eq||cap?'center':null
- p.style.cssText=font+'margin:0 0 '+c.after+'pt;line-height:'+(eq||pic?'normal':c.line+'pt')+';text-indent:'+(a||p.closest('ol,ul,table,blockquote')?0:c.indent)+'em;'
- if(a){p.style.textAlign=a;p.setAttribute('align',a)}
- if(cap){p.style.fontSize=c.caption+'pt';p.style.fontWeight=c.bold?'bold':'normal';p.style.margin='4pt 0'}
- }
- for(const h of all('h1,h2,h3,h4,h5,h6',root)){
- h.style.cssText='font-family:'+c.heading+',sans-serif;font-weight:bold;color:#202b38;text-indent:0;font-size:'+(c[h.localName]||12)+'pt;margin:12pt 0 6pt;line-height:1.5'
- if(c.chapter_break&&h.localName==='h1')h.style.pageBreakBefore='always'
- }
- for(const table of all('table',root)){
- const rows=Array.from(table.rows),cells=rows[0]?.cells
- const eq=table.classList.contains('md2word-equation')||rows.length===1&&cells?.length===3&&cells[1].querySelector('math[display=block]')&&cells[2].textContent.trim().startsWith('(')
- table.style.cssText='width:100%;border-collapse:collapse;margin:8pt 0;'+(eq?'table-layout:fixed;':'')
- table.setAttribute('width','100%')
- if(eq){
- table.className='md2word-equation'
- all('col',table).forEach((col,i)=>col.style.width=[8,84,8][i]+'%')
- Array.from(cells).forEach((el,i)=>{
- const a=['left','center','right'][i],w=[8,84,8][i]+'%'
- el.setAttribute('align',a);el.setAttribute('width',w);el.setAttribute('valign','middle')
- el.style.cssText=font+'width:'+w+';border:none;padding:0;text-align:'+a+';vertical-align:middle;text-indent:0;'+(i===2?'white-space:nowrap':'')
- if(el.children[0]?.localName==='p')el.children[0].replaceWith(...el.children[0].childNodes)
- })
- continue
- }
- const three=c.table==='三线表',grid=c.table==='普通网格'
- if(three){table.style.borderTop=table.style.borderBottom='1.5pt solid black'}
- const latin=c.cell_latin==='跟随正文'?c.latin:c.cell_latin,cn=c.cell_font==='跟随正文'?c.font:c.cell_font
- for(const cell of all('th,td',table)){
- const h=cell.localName==='th',style=h?c.header_style:c.cell_style
- const ha=h?c.header_align:c.cell_align,va=({'靠上':'top','靠下':'bottom'}[c.cell_vertical]||'middle'),a=ha==='跟随 Markdown'?cell.style.textAlign||(h?'center':'left'):align(ha)
- const common="font-family:'"+latin+"','"+cn+"',serif;font-size:"+c.cell+'pt;font-weight:'+(style.includes('加粗')?'bold':'normal')+';font-style:'+(style.includes('斜体')?'italic':'normal')+';text-indent:0;text-align:'+a+';'
- cell.style.cssText=common+'padding:4pt 6pt;vertical-align:'+va+';'+(grid?'border:0.75pt solid #b8c3cf;':three&&h?'border-bottom:.75pt solid black;':'border:none;')
- cell.setAttribute('align',a);cell.setAttribute('valign',va)
- for(const p of all('p',cell))p.style.cssText=common+'margin:0'
- }
- }
- return t.innerHTML
-}
-function clipboardHtml(html){
- const t=document.createElement('template');t.innerHTML=html
- for(const cell of all('th,td',t.content)){
- if(cell.closest('table.md2word-equation')){
- const a=cell.getAttribute('align')||'center',w=cell.getAttribute('width')||'8%'
- const table=cell.closest('table');table.setAttribute('style',table.style.cssText+';mso-table-layout-alt:fixed;mso-table-lspace:0pt;mso-table-rspace:0pt;')
- if(!cell.textContent.trim())cell.textContent='\xa0'
- cell.innerHTML='<p align="'+a+'" style="width:auto;margin:0;line-height:normal;text-indent:0;text-align:'+a+';'+(a==='right'?'white-space:nowrap;':'')+'">'+cell.innerHTML+'</p>'
- cell.setAttribute('style',cell.style.cssText+';mso-width-percent:'+(parseInt(w)*10)+';')
- }else if(!cell.querySelector('p,div,ul,ol,table,pre')){
- const p=document.createElement('p')
- for(const k of ['textAlign','fontFamily','fontSize','fontWeight','fontStyle'])p.style[k]=cell.style[k]
- p.style.margin='0';p.style.textIndent='0';p.setAttribute('align',cell.getAttribute('align')||'center')
- p.append(...cell.childNodes);cell.append(p)
- }}
- return t.innerHTML
-}

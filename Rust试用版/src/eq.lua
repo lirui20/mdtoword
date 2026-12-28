@@ -3,7 +3,6 @@ function HorizontalRule()
   return {}
 end
 
-
 local TEMPLATE = "|  |  |  |\n|:--|:-:|--:|\n|  |  |  |\n"
 
 local function build_numbered(math, tag)

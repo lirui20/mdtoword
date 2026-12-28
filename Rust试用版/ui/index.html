@@ -10,16 +10,18 @@
 <article id="batch" hidden><header><b>批量转换与设置</b><span class="grow"></span><button id="add">添加文件</button><button id="addDir">添加文件夹</button><button id="remove">移除</button><button id="removeAll">清空</button></header>
 <div class="scroll">
 <div class="list"><table><thead><tr><th><input type="checkbox" id="all"></th><th>文件名 / 路径</th><th>转换状态</th></tr></thead><tbody id="files"></tbody></table><div id="emptyList">拖入 Markdown 文件或文件夹</div></div>
-<div class="row"><label><input type="checkbox" id="recursive" checked>递归子目录</label><label><input type="checkbox" id="same" checked>输出到源目录</label><label><input type="checkbox" id="tree" checked>保留目录结构</label><label><input type="checkbox" id="overwrite">覆盖已存在的文件</label></div>
+<div class="row"><label><input type="checkbox" id="recursive" checked>递归子目录</label><label><input type="checkbox" id="same">输出到源文件所在目录</label><label><input type="checkbox" id="tree">保留相对目录结构</label><label><input type="checkbox" id="overwrite">覆盖已存在的文件</label></div>
 <div class="row">输出目录<input type="text" id="dir" class="grow"><button id="chooseDir">浏览</button></div>
-<details open><summary>高级选项</summary>
-<div class="row">输入格式<input id="format" type="text" value="markdown" class="grow"><label><input type="checkbox" id="math" checked>公式转换</label><label><input id="toc" type="checkbox">生成目录</label></div>
+<details><summary>高级选项</summary>
+<div class="row">输入格式<input id="format" type="text" value="markdown" class="grow"></div>
 <div class="row">参考样式<input type="text" placeholder="可选 · DOCX 模板" id="template" class="grow"><button id="chooseWord">浏览</button></div>
 <div class="row">附加参数<input type="text" placeholder="例如 --number-sections" id="extra" class="grow"></div></details>
+<div class="row"><label><input type="checkbox" id="math" checked>LaTeX 公式 → Word 原生公式</label><label><input id="toc" type="checkbox">生成目录 (--toc)</label></div>
 <progress id="progress" value="0" max="1"></progress><pre id="log">等待添加任务</pre></div>
-<footer><button id="merge">复制内容</button><button id="open">打开目录</button><span class="grow"></span><button id="retry" disabled>重试失败项</button><button id="run" class="primary">开始转换</button></footer></article>
+<footer><button id="merge">复制内容</button><button id="open">打开输出目录</button><span class="grow"></span><button id="retry" disabled>重试失败</button><button id="run" class="primary">开始转换</button></footer></article>
 </section>
-<dialog id="layout"><div class="row">排版预设<select id="preset" class="grow"></select><button id="help">查看校方规范</button></div><div class="tabs" id="groups"></div><div id="form"></div><footer><button id="restore">恢复此预设</button><span class="grow"></span><button id="dismiss">取消</button><button id="apply" class="primary">应用并保存</button></footer></dialog>
+<dialog id="layout"><div class="row">排版预设<select id="preset" class="grow"></select></div><div class="tabs" id="groups"></div><div id="form"></div><footer><button id="restore">恢复此预设</button><span class="grow"></span><button id="dismiss">取消</button><button id="apply" class="primary">应用并保存</button></footer></dialog>
 <dialog id="choices"><h3 id="choiceTitle"></h3><div id="choiceList"></div><footer><span class="grow"></span><button id="closeChoice">关闭</button></footer></dialog>
+<dialog id="fontDialog"><h3>其他字号</h3><form method="dialog"><label>自定义字号 / 磅　<input required id="pointSize" type="number" min="5" max="42" step="0.5"></label><footer><span class="grow"></span><button type="button" id="cancelSize">取消</button><button value="apply" class="primary">确定</button></footer></form></dialog>
 <div id="toast" role="status" hidden></div>
-<script src="options.js"></script><script src="document.js"></script><script src="app.js"></script><script src="verify.js"></script></body></html>
+<script src="options.js"></script><script src="document.js"></script><script src="format.js"></script><script src="app.js"></script><script src="verify.js"></script></body></html>

@@ -13,6 +13,9 @@ function action(id,fn){by(id).onclick=async e=>{try{await fn(e)}catch(ex){failur
 const busyIds=['convert','export','edit','run','retry','merge','settings','paste','clear','insert','add','addDir','remove','removeAll','check']
 function buttons(){
  for(const id of busyIds)by(id).disabled=locked
+ for(const id of ['recursive','same','tree','overwrite','dir','chooseDir','chooseWord','math','format','template','extra','toc','all','outputFiles'])by(id).disabled=locked
+ if(!locked)directoryMode()
+ by('merge').disabled=locked||!doneFiles.length
  by('export').disabled=locked||(!output&&!src.value.trim())
  by('edit').disabled=locked||!!output
  by('retry').disabled=locked||!files.some(x=>x.failed)
@@ -172,14 +175,17 @@ action('paste',async()=>insert(await api('paste')))
 function options(){return {math:by('math').checked,format:by('format').value.trim()||'markdown',toc:by('toc').checked,template:by('template').value.trim(),extra:by('extra').value.trim(),cfg}}
 function build(text,mode,folder='',rules=overrides){
  const opts=options(),edit=mode==='edit'
- const meta=prepare(text,{...cfg,numbering:opts.math?cfg.numbering:'保留原编号'},rules,mode==='print'?'docx':mode)
+ if(!/^markdown(?:[+-]|$)/.test(opts.format)){
+  if(edit)throw Error('双向编辑需要使用 Markdown 输入格式')
+  return {meta:{},args:{...opts,text,mode,folder}}
+ }
+ const meta=prepare(text,cfg,rules,mode==='print'?'docx':mode)
  const problems=meta.issues.filter(x=>/找不到引用|标签重复/.test(x.msg))
  if(problems.length)throw Error(problems.map(p=>p.msg).join('\n'))
- if(!opts.math||!opts.format.startsWith('markdown'))meta.text=cleanAI(edit?meta.spans.map((b,i)=>'::::: {.mdw-'+i+'}\n\n'+b.raw+'\n\n:::::').join('\n\n'):text)
  return {meta,args:{...opts,text:meta.text,mode:edit?'html':mode,folder}}
 }
 async function copy(html,text){
- if(!text){const temp=document.createElement('div');temp.innerHTML=html;for(const n of all('p,h1,h2,h3,tr,li',temp))n.after('\n');for(const n of all('annotation',temp))n.remove();text=temp.textContent}
+ if(!text)text=plainText(html||'')
  return api('copy',{html:html?clipboardHtml(html):'',text})
 }
 let lastCopySize=0
@@ -195,7 +201,7 @@ async function mount(html,meta,ver,edit){
  if(!main||!w.startPreview){frame.remove();throw Error('预览脚本加载失败')}
  main.innerHTML=html
  const style=d.createElement('style')
- style.textContent='.paper{padding:'+cfg.top+'cm '+cfg.right+'cm '+cfg.bottom+'cm '+(cfg.left+cfg.gutter)+'cm}'
+ style.textContent='.paper{padding:'+cfg.top+'cm '+cfg.right+'cm '+cfg.bottom+'cm '+(cfg.left+cfg.gutter)+'cm}.pageNo{right:'+cfg.right+'cm}'
  d.head.append(style)
  if(edit){
  const source=d.createElement('div');source.hidden=true;source.id='mdw-source'
@@ -274,18 +280,33 @@ action('convert',()=>job(async()=>{
  let error
  try{lastCopySize=await copy(html)}catch(e){error=e}
  if(await mount(html,meta,ver,false)){
- statusBar.textContent=error?'已转换，复制失败':'已复制 · Word 中选择“保留源格式”'
+ statusBar.textContent=error?'已转换，复制失败':'已复制 · Word 保留源格式（依次按 Alt、H、V、K）'
  notice(error?'剪贴板正忙，请重试':'转换成功，已复制到剪贴板',!!error)
  }
  }finally{by('convert').textContent='转换并复制'}
 }))
+async function fileStamp(){
+ const path=output?.doc||by('template').value.trim()
+ return path?api('stamp',{src:path}):''
+}
 async function exportTo(dst){
+ if(pdfCache&&await fileStamp()!==pdfCache.stamp){
+  clearPDF()
+  throw Error('文档或模板已变化，请重新核对分页')
+ }
  if(output?.doc||pdfCache?.doc)return api('savecopy',{src:output?.doc||pdfCache.doc,dst})
  const {args}=build(output?.text??src.value,'docx','',output?{}:overrides)
  return api('convert',{...args,dst,overwrite:true})
 }
+function exportName(text){
+ if(output?.doc)return output.doc.split(/[\\/]/).pop().replace(/\.docx$/i,' - 副本.docx')
+ const heading=(text.match(/^ {0,3}#{1,6}[ \t]+(.+)$/m)?.[1]||'').replace(/^[ #*\t\r]+|[ #*\t\r]+$/g,'')
+ let name=Array.from(heading.replace(/[<>:"/\\|?*\x00-\x1f]/g,'_')).slice(0,80).join('').replace(/[. ]+$/,'')
+ if(!name||/^(CON|PRN|AUX|NUL|COM\d|LPT\d)(\.|$)/i.test(name))name='转换文档'
+ return name+'.docx'
+}
 action('export',()=>job(async()=>{
- const name=(src.value.match(/^#+\s+(.+)/m)?.[1]||'转换结果').replace(/[\\/:*?"<>|]/g,'_').slice(0,64)+'.docx'
+ const name=exportName(output?.text??src.value)
  const dst=await api('pick',{kind:'save',name});if(!dst)return
  await exportTo(dst);notice('Word 文档已导出');statusBar.textContent='已导出 · '+dst.split('\\').pop()
  if(!linked&&!previewKey&&!output)queue(10)
@@ -296,13 +317,16 @@ async function actualPages(){
  const token=++pdfVersion
  try{
  by('pdf').textContent='取消预览'
+ const stamp=await fileStamp()
+ if(token!==pdfVersion)return
+ if(pdfCache?.stamp!==stamp&&pdfCache){URL.revokeObjectURL(pdfCache.url);pdfCache=null}
  if(!pdfCache){
  const doc=output?.doc||await api('convert',build(output?.text??src.value,'print','',output?{}:overrides).args)
  if(token!==pdfVersion)return
  const bytes=await api('pdf',{src:doc})
  if(token!==pdfVersion)return
  const blob=new Blob([Uint8Array.from(atob(bytes),v=>v.charCodeAt(0))],{type:'application/pdf'})
- pdfCache={doc,url:URL.createObjectURL(blob)}
+ pdfCache={doc,stamp,url:URL.createObjectURL(blob)}
  }
  const el=document.createElement('embed');el.type='application/pdf';el.src=pdfCache.url
  activeFrame.hidden=true;viewer.append(el);by('pdf').textContent='返回 A4 预览'
@@ -311,10 +335,62 @@ async function actualPages(){
 action('pdf',actualPages)
 
 const preset=by('preset'),form=by('form')
-let draft={},tab=0
+let draft={},profiles={},drafts={},tab=0
+// Validate stored values before using them in any HTML style or file path.
+function loadProfiles(raw){
+ const saved=raw&&typeof raw==='object'?raw:{}
+ const active=Object.hasOwn(config.presets,saved.preset)?saved.preset:defaults.preset
+ const resource=typeof saved.resource==='string'?saved.resource:''
+ const result={}
+ for(const [name,base] of Object.entries(config.presets)){
+  const data=active===name?saved:saved.profiles?.[name]
+  const value={...base,resource}
+  if(data?.preset===name){
+   for(const k of Object.keys(base)){
+    const v=data[k]
+    if(k==='resource'||k==='preset'||typeof v!==typeof base[k])continue
+    if(config.options[k]&&!config.options[k].includes(v))continue
+    if(config.limits[k]){
+     const [lo,hi,step]=config.limits[k]
+     if(!Number.isFinite(v)||v<lo||v>hi||step===1&&!Number.isInteger(v))continue
+    }
+    value[k]=v
+   }
+   // Discard old factory heading sizes only during migration from layout-v2.
+   if(!saved.profiles&&name===defaults.preset){
+    for(const [k,v] of Object.entries({h1:19,h2:15.5,h3:13.5}))if(value[k]===v)value[k]=base[k]
+   }
+  }
+  result[name]=value
+ }
+ return {cfg:{...result[active]},profiles:result}
+}
+function sizeChoice(k){
+ const el=document.createElement('select')
+ function update(){
+  el.replaceChildren(...Object.entries(config.sizes).map(([label,v])=>new Option(label,v)))
+  if(!Object.values(config.sizes).includes(draft[k]))el.add(new Option('自定义',draft[k]))
+  el.add(new Option('其他字号…','custom'))
+  el.value=draft[k]
+ }
+ update()
+ el.onchange=()=>{
+  if(el.value!=='custom'){draft[k]=Number(el.value);return}
+  const dlg=by('fontDialog'),field=by('pointSize')
+  field.value=draft[k];dlg.returnValue=''
+  dlg.onclose=()=>{
+   if(dlg.returnValue==='apply'&&field.checkValidity())draft[k]=field.valueAsNumber
+   update();el.focus()
+  }
+  dlg.showModal();field.select()
+ }
+ return el
+}
+by('cancelSize').onclick=()=>by('fontDialog').close()
+const formulaTab=config.tabs.findIndex(([title])=>title==='公式和引用')
 for(const name of Object.keys(config.presets))preset.add(new Option(name,name))
 function sample(){
- if(tab!==4)return
+ if(tab!==formulaTab)return
  const active=draft.numbering!=='保留原编号',chapter=draft.numbering==='按章编号',custom=draft.chapter_mode==='自定义章节号'
  const prefix=chapter?(custom?draft.chapter:3)+(draft.separator.startsWith('点号')?'.':'-'):''
  by('sample').textContent=active?'编号示例　'+[0,1,2].map(i=>'('+prefix+(draft.start+i)+')').join('　'):'关闭自动编号，保留手写编号和引用标签'
@@ -322,11 +398,11 @@ function sample(){
 }
 function settingsTab(i){
  tab=i
- by('help').disabled=!config.sources[preset.selectedIndex]
+ 
  all('#groups button').forEach((el,j)=>el.classList.toggle('active',j===i))
  form.replaceChildren()
  const control=(el,txt)=>{const l=document.createElement('label');l.append(el,txt);return l}
- if(i===4){
+ if(i===formulaTab){
  const ch=document.createElement('input');ch.type='checkbox';ch.checked=draft.numbering!=='保留原编号'
  ch.onchange=()=>{draft.numbering=ch.checked?by('set_numbering').value:'保留原编号';sample()}
  form.append(control(ch,'公式自动编号'),document.createElement('p'))
@@ -334,19 +410,22 @@ function settingsTab(i){
  const grid=document.createElement('div');grid.className='cols';form.append(grid)
  for(const [k,label] of config.tabs[i][1]){
  const l=document.createElement('label');l.textContent=label;l.htmlFor='set_'+k;grid.append(l)
+ if(config.fontFields.includes(k)){
+  const el=sizeChoice(k);el.id='set_'+k;grid.append(el);continue
+ }
  const el=document.createElement(config.options[k]?'select':'input')
  const bool=typeof defaults[k]==='boolean'
  if(config.options[k]){
  for(const v of config.options[k])if(k!=='numbering'||v!=='保留原编号')el.add(new Option(v,v))
  el.value=k==='numbering'&&draft[k]==='保留原编号'?'按章编号':draft[k]
  }else if(bool){el.type='checkbox';el.checked=draft[k]}
- else{const [min,max,step]=config.limits[k];Object.assign(el,{type:'number',min,max,step,value:draft[k]})}
+ else{const [min,max,step]=config.limits[k];Object.assign(el,{type:'number',min,max,step:step===1?1:'any',value:draft[k]})}
  el.id='set_'+k
  el.oninput=()=>{if(el.type==='number'&&!el.checkValidity())return;draft[k]=bool?el.checked:el.type==='number'?+el.value:el.value;sample()}
  if(el.type==='number')el.onchange=()=>{if(!el.value||!el.checkValidity())el.value=draft[k]}
  grid.append(bool?control(el,'启用'):el)
  }
- if(i===3){
+ if(config.tabs[i][0]==='图片和题注'){
  const r=document.createElement('div');r.className='row'
  r.innerHTML='图片目录<input type="text" class="grow"><button>浏览</button>';const field=r.querySelector('input');field.value=draft.resource
  field.oninput=()=>draft.resource=field.value
@@ -357,14 +436,27 @@ function settingsTab(i){
  const p=document.createElement('p');p.textContent=config.notes[i];form.append(p);sample()
 }
 config.tabs.forEach(([name],i)=>{const b=document.createElement('button');b.textContent=name;b.onclick=()=>settingsTab(i);by('groups').append(b)})
-action('settings',()=>{draft={...cfg};preset.value=cfg.preset;settingsTab(tab);by('layout').showModal()})
-preset.onchange=()=>{draft={...config.presets[preset.value],resource:draft.resource};settingsTab(tab)}
-action('restore',preset.onchange);action('dismiss',()=>by('layout').close())
-action('help',()=>api('help',{src:config.sources[preset.selectedIndex]}))
+action('settings',()=>{
+ drafts=structuredClone(profiles);draft={...cfg};preset.value=cfg.preset
+ settingsTab(tab);by('layout').showModal()
+})
+preset.onchange=()=>{
+ drafts[draft.preset]=draft
+ draft={...(drafts[preset.value]||config.presets[preset.value]),resource:draft.resource}
+ settingsTab(tab)
+}
+action('restore',()=>{draft={...config.presets[preset.value],resource:draft.resource};settingsTab(tab)})
+action('dismiss',()=>by('layout').close())
 action('apply',()=>{
+ drafts[draft.preset]={...draft}
+ if(!verify)localStorage.setItem('layout-v3',JSON.stringify({...draft,profiles:drafts}))
+ profiles=drafts
+ const changed=JSON.stringify(cfg)!==JSON.stringify(draft)
  if(['numbering','start','chapter_mode','chapter','separator'].some(k=>cfg[k]!==draft[k]))overrides={}
- cfg={...draft};if(!verify)localStorage.setItem('layout-v2',JSON.stringify(cfg))
- by('layout').close();invalidate();if(src.value.trim()&&!output)queue(25);notice('排版设置已保存')
+ cfg={...draft};by('settings').title=cfg.preset
+ by('layout').close()
+ if(changed){invalidate();if(src.value.trim()&&!output)queue(60)}
+ notice('排版设置已保存')
 })
 function listDialog(title,items,fn){
  const d=by('choices');by('choiceTitle').textContent=title;by('choiceList').replaceChildren()
@@ -373,6 +465,7 @@ function listDialog(title,items,fn){
 }
 action('closeChoice',()=>by('choices').close())
 action('check',()=>{
+ if(!src.value.trim())return notice('请先输入 Markdown',true)
  const errors=prepare(src.value,cfg,overrides).issues
  if(!errors.length)return notice('未发现编号、引用或定界符问题')
  listDialog('公式和引用检查 · '+errors.length+' 项',errors.map(x=>x.msg),i=>{
@@ -383,10 +476,10 @@ action('check',()=>{
 action('insert',()=>by('insertMenu').hidden=!by('insertMenu').hidden)
 document.addEventListener('click',e=>{if(!e.target.closest('#insert'))by('insertMenu').hidden=true})
 all('#insertMenu button').forEach((b,i)=>b.onclick=async()=>{
- const names=[...new Set(Array.from(src.value.matchAll(/(?:\\label\{|{#)((?:eq|tbl|fig):[^}]+)\}/g),m=>m[1]))]
+ const names=[...new Set(Array.from(src.value.matchAll(/\\label\s*\{([^{}]+)\}|\{#((?:tbl|fig):[^{}]+)\}/g),m=>m[1]||m[2]))]
  if(i===3){if(!names.length)return notice('请先插入带标签的公式、图片或表格',true)
  listDialog('选择引用目标',names,k=>insert((names[k].startsWith('eq:')?'\\eqref{':'\\ref{')+names[k]+'}'));return}
- let j=1;const prefix=['eq:','tbl:','fig:'][i];while(names.includes(prefix+j))j++
+ let j=1;const prefix=['eq:','tbl:','fig:'][i];while(src.value.includes(prefix+j))j++
  const key=prefix+j
  let v=i===0?'$$E=mc^2\\label{'+key+'}$$':'| 参数 | 数值 |\n| --- | ---: |\n| 转速 | 1450 |\n\n: 参数表 {#'+key+'}'
  if(i===2){const p=await api('pick',{kind:'image'});if(!p)return;v='!['+p.split('\\').pop().replace(/\.[^.]+$/,'').replace(/[[\]]/g,'')+'](<'+p.replaceAll('\\','/')+'>){#'+key+'}'}
@@ -398,7 +491,15 @@ function fileTable(){
  by('files').innerHTML=files.map((f,i)=>'<tr><td><input type="checkbox" data-i="'+i+'" '+(f.checked?'checked':'')+'></td><td>'+quote(f.name)+'<br><small>'+quote(f.folder)+'</small></td><td>'+quote(f.status||'等待转换')+'</td></tr>').join('')
  buttons()
 }
-by('files').onchange=e=>files[+e.target.dataset.i].checked=e.target.checked
+by('files').onchange=e=>{files[+e.target.dataset.i].checked=e.target.checked;by('all').checked=files.every(f=>f.checked)}
+by('files').onclick=e=>{
+ if(e.target.matches('input')||locked)return
+ const row=e.target.closest('tr'),field=row?.querySelector('input')
+ if(!field)return
+ if(!e.ctrlKey)files.forEach(f=>f.checked=false)
+ files[+field.dataset.i].checked=!files[+field.dataset.i].checked
+ fileTable()
+}
 by('all').onchange=e=>{files.forEach(x=>x.checked=e.target.checked);fileTable()}
 async function addPaths(paths){
  if(!paths?.length)return
@@ -409,9 +510,18 @@ async function addPaths(paths){
 }
 action('add',async()=>addPaths(await api('pick',{kind:'files'})))
 action('addDir',async()=>{const p=await api('pick',{kind:'folder'});if(p)await addPaths([p])})
-action('remove',()=>{files=files.filter(f=>!f.checked);by('all').checked=false;fileTable()})
-action('removeAll',()=>{files=[];fileTable();by('all').checked=false;by('log').textContent='等待添加任务';by('progress').value=0})
-action('chooseDir',async()=>{const d=await api('pick',{kind:'folder'});if(d){by('dir').value=d;by('same').checked=false}})
+function removeFiles(allFiles){
+ files=allFiles?[]:files.filter(f=>!f.checked)
+ doneFiles=doneFiles.filter(f=>files.includes(f))
+ if(output){output=null;invalidate();reset();by('outputFiles').hidden=true}
+ fileTable();by('all').checked=false
+ if(!files.length){by('log').textContent='等待添加任务';by('progress').value=0}
+}
+action('remove',()=>removeFiles(false))
+action('removeAll',()=>removeFiles(true))
+function directoryMode(){for(const id of ['dir','chooseDir','tree'])by(id).disabled=by('same').checked}
+by('same').onchange=directoryMode
+action('chooseDir',async()=>{const d=await api('pick',{kind:'folder'});if(d){by('dir').value=d;by('same').checked=false;directoryMode()}})
 action('chooseWord',async()=>{const d=await api('pick',{kind:'word'});if(d){by('template').value=d;by('template').dispatchEvent(new Event('change'))}})
 action('open',()=>api('open',{src:by('same').checked?files[0]?.folder:by('dir').value}))
 for(const id of ['math','format','toc','extra','template'])by(id).onchange=()=>{invalidate();if(!output&&src.value.trim())queue(150)}
@@ -430,18 +540,21 @@ async function batch(retry=false){
  const items=files.filter(f=>!retry||f.failed)
  if(!items.length)throw Error('请先添加文件')
  const plan=await api('plan',{items:files,same:by('same').checked,tree:by('tree').checked,dir:by('dir').value,overwrite:by('overwrite').checked})
- if(!retry){doneFiles=[];by('log').textContent=''}
+ if(!retry){
+  doneFiles=[];by('log').textContent=''
+  if(output){output=null;invalidate();reset();by('outputFiles').hidden=true}
+ }
  by('progress').max=items.length;by('progress').value=0
  let ok=0,fail=0,skip=0
  for(const f of items){
- const idx=files.indexOf(f),target=retry&&f.target?f.target:plan[idx];f.target=target
+ const idx=files.indexOf(f),target=plan[idx];f.target=target
  f.failed=false;f.status='转换中…';fileTable()
  try{
  if(target.skip){f.status='已跳过';skip++}
  else{
  const source=await api('read',f)
  const {args}=build(source,'docx',f.folder,{})
- f.dst=await api('convert',{...args,...target});f.status='成功';doneFiles.push(f);ok++
+ f.dst=await api('convert',{...args,...target});f.status=target.renamed?'成功（同名另存）':'成功';doneFiles.push(f);ok++
  }
  }catch(e){f.failed=true;f.status='失败';fail++;by('log').textContent+='\n'+String(e)}
  by('log').textContent+='\n'+f.status+'　'+f.name+' → '+target.dst;by('log').scrollTop=by('log').scrollHeight
@@ -455,16 +568,32 @@ async function batch(retry=false){
  return {ok,fail,skip}
 }
 action('run',()=>job(()=>batch()));action('retry',()=>job(()=>batch(true)))
+async function mergedMarkdown(raw,folder){
+ const re=/^ {0,3}(?<fence>\x60{3,}|~{3,})[^\n]*\n.*?^ {0,3}\k<fence>[ \t]*$|\x60+[^\x60\n]+\x60+|^ {4}[^\n]+$|(?<start>!\[[^\]\n]*\]\([ \t]*|^ {0,3}\[[^\]\n]+\]:[ \t]*)(?<path><[^>\n]+>|(?:[^\s()]+|\([^()\n]*\))+)/gms
+ const names=new Set()
+ for(const m of raw.matchAll(re)){
+  const name=m.groups.path?.replace(/^<|>$/g,'')
+  if(name&&!/^[a-zA-Z][\w+.-]*:|^[/\\#]/.test(name)&&/\.(png|jpe?g|gif|bmp|webp|svg|tiff?)$/i.test(name))names.add(name)
+ }
+ if(!names.size)return raw
+ const found=await api('image_paths',{folder,names:[...names]})
+ return raw.replace(re,(match,...args)=>{
+  const {start,path}=args.at(-1),value=path&&found[path.replace(/^<|>$/g,'')]
+  return value?start+'<'+value+'>':match
+ })
+}
 async function merge(){
- const items=files.some(f=>f.checked)?files.filter(f=>f.checked):files
- if(!items.length)throw Error('请先添加文件')
- const texts=[]
+ const selected=doneFiles.filter(f=>f.checked)
+ const items=selected.length?selected:doneFiles
+ if(!items.length)throw Error('还没有可复制的转换结果。')
+ const texts=[],pages=[]
  for(const f of items){
- const raw=await api('read',f)
- texts.push(raw.replace(/(!\[[^\]]*\]\()<?([^>)]+)>?(\))/g,(m,x,p,end)=>/^(?:[a-z]+:|[\\/])/i.test(p)?m:x+'<'+f.folder.replaceAll('\\','/')+'/'+p+'>'+end))
+  const raw=await api('read',f)
+  texts.push(await mergedMarkdown(raw,f.folder))
+  pages.push(await api('convert',build(raw,'html',f.folder,{}).args))
  }
  const text=texts.join('\n\n')
- const html=formatted(await api('convert',build(text,'html','',{}).args),cfg)
+ const html=formatted(pages.join('\n'),cfg)
  await copy(html);batchOutput({text});by('outputFiles').hidden=true
  await mount(html,{},version,false);statusBar.textContent='已合并并复制';notice('转换成功，已复制到剪贴板')
 }
@@ -472,8 +601,11 @@ action('merge',()=>job(merge))
 async function start(){
  const info=await api('init')
  verify=info.verify
- if(!verify)try{cfg={...defaults,...JSON.parse(localStorage.getItem('layout-v2')||'{}')}}catch{}
- highlight();buttons()
+ let saved
+ if(!verify)try{saved=JSON.parse(localStorage.getItem('layout-v3')||localStorage.getItem('layout-v2')||'{}')}catch{}
+ ;({cfg,profiles}=loadProfiles(saved))
+ by('settings').title=cfg.preset
+ directoryMode();highlight();buttons()
  window.__TAURI__.event.listen('tauri://drag-drop',e=>{if(!locked)addPaths(e.payload.paths).catch(failure)}).catch(()=>{})
  await window.__TAURI__.core.invoke('ready',{report:''})
  if(verify)await runTests(info)

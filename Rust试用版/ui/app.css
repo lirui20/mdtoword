@@ -57,3 +57,18 @@ dialog footer{padding:14px 0 0;border:0}#groups{margin:16px 0 9px}#form,#choiceL
 @media(max-width:1100px){:root{--pad:8px}button{padding-inline:8px}header,footer{gap:6px;padding-inline:9px}section{gap:8px}body{font-size:13px}}
 .editor.plain #mirror{visibility:hidden}
 .editor.plain #source,.editor.plain #source::selection{color:#223856}
+#fontDialog{width:350px}
+#layout{padding:12px 15px}
+#layout footer{padding-top:10px}
+#layout #groups{margin:10px 0 5px}
+#layout #form{min-height:357px;padding:12px}
+#layout .cols{gap:8px 10px}
+#layout select,#layout input[type=number]{min-height:28px;padding:2px 6px}
+#form p{margin-bottom:0}
+#batch header,#batch footer{flex-wrap:wrap}
+#batch .scroll{min-height:0}
+#batch header b{font-size:15px}
+#batch button{padding-inline:9px}
+#files tr:has(input:checked){background:#eef4ff}
+#empty{text-align:center}
+@media(max-height:630px){#layout{max-height:98vh}#layout .cols{gap:6px 10px}#layout #form{min-height:315px}}

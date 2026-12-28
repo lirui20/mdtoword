@@ -62,11 +62,54 @@ async function runTests(info){
  assert(mirror.textContent==='新内容'&&src.value==='新内容','旧高亮污染新内容')
  await run('clear')
  })
- await test('四套预设及五个设置页',async()=>{
- await run('settings');for(let i=0;i<4;i++){preset.selectedIndex=i;preset.onchange();for(let j=0;j<5;j++)settingsTab(j);assert(draft.preset===preset.value)}
- preset.selectedIndex=1;preset.onchange();settingsTab(2);await run('apply');assert(cfg.table==='三线表')
+ await test('两套预设、独立保存、五个设置页和字号',async()=>{
+ await run('settings')
+ assert(preset.length===2&&config.tabs.map(x=>x[0]).join('|')==='正文和标题|表格格式|公式和引用|页边距|图片和题注')
+ for(let i=0;i<2;i++){
+  preset.selectedIndex=i;preset.onchange()
+  for(let j=0;j<5;j++){
+   settingsTab(j)
+   assert(config.tabs[j][1].every(([k])=>by('set_'+k)),'空白页面')
+  }
+  settingsTab(0);assert(draft.preset===preset.value&&by('set_body_align').value==='两端对齐')
+  const size=by('set_size');assert(size.selectedOptions[0].text==='小四')
+  if(!i){size.value='14';size.onchange()}
+ }
+ preset.selectedIndex=0;preset.onchange();assert(draft.size===14)
+ preset.selectedIndex=1;preset.onchange();assert(draft.size===12&&draft.table==='三线表')
+ await run('apply');await run('settings')
+ preset.selectedIndex=0;preset.onchange();assert(draft.size===14)
+ await run('restore');assert(draft.size===12)
+ preset.selectedIndex=1;preset.onchange();await run('apply')
+ const loaded=loadProfiles({...cfg,profiles})
+ assert(loaded.cfg.line===22&&loaded.profiles['默认文档'].size===12)
+ assert(loadProfiles({preset:'旧模板',font:'错误'}).cfg.font==='宋体')
  })
- cfg={...Object.values(config.presets)[1],resource:info.dir}
+ await test('表题行内公式、两张表的归属、手写图题和代码保护',()=>{
+ const title='### 表 2 不同检测算法在多工况下的性能对比（$P_{\\mathrm{fa}} = 10^{-5},\\; N_{\\mathrm{ref}} = 24$）'
+ const table='| 名称 | 比率 |\n| --- | --- |\n| 示例 | $94.6\\%$ |'
+ const md='正文。\n\n'+title+'\n\n'+table
+ const edit=prepare(md,cfg,{},'edit')
+ assert(edit.spans.length===2&&edit.spans[1].raw===title+'\n\n'+table&&edit.text.includes(': 表2　不同')&&edit.text.includes('\\;'))
+ assert(!captionGroups('表 2 给出结果。\n\n'+table).length)
+ assert(!captionGroups('~~~\n'+title+'\n\n'+table+'\n~~~').length)
+ assert(blocks(table+'\n\n: 表甲\n\n'+table+'\n\n: 表乙').length===2)
+ assert(normalizeCaptions('![](a.png)\n\n**图 1 流程**')==='![图 1 流程](a.png)')
+ for(const v of ['$a * b * c$','条件： $x * y * z$','x * y * z','~~~md\n条件： * a * b\n~~~'])assert(cleanAI(v)===v)
+ })
+ await test('Word 数字正体、变量斜体、根式与普通编号段落',()=>{
+ const markup='<p>说明 <math><msqrt><mi>x</mi><mo>+</mo><mn>9</mn></msqrt></math></p><ol start="7"><li>说明</li><li>结论</li></ol><h1>参考文献</h1><ol><li>文献</li></ol>'
+ const page=formatted(markup,cfg),clip=clipboardHtml(page)
+ assert(clip.includes('msEquation 12')&&clip.includes('font-style:italic;">x')&&clip.includes('font-style:normal;">9')&&clip.includes('m:degHide'))
+ assert(!page.includes('msEquation')&&page.includes('>7. 说明</p>')&&page.includes('>8. 结论</p>')&&page.includes('<ol'))
+ assert(exportName('# 论文 *设计*')==='论文 _设计.docx'&&exportName('无标题')==='转换文档.docx')
+ })
+ await test('剪贴板链接、图片尺寸和预览安全',()=>{
+ const page=formatted('<script>bad()</script><a href="https://example.com/">链接</a><a href="javascript:test()">危险</a><figure><img src="https://example.com/s.png" style="width:60pt" onerror="bad()" alt="图"><figcaption>图题</figcaption></figure>',cfg)
+ const clip=clipboardHtml(page)
+ assert(!/onerror|<script|<img| href=/.test(page)&&clip.includes('href="https://example.com/"')&&clip.includes('width="80"')&&clip.includes('md2word-figure-caption')&&!clip.includes('javascript:'))
+ })
+  cfg={...Object.values(config.presets)[1],resource:info.dir}
  await api('fixture',{text:'# 试验\n\n'+'$$E=mc^2$$\n\n![图](<同名 图.png>)'})
  await test('Markdown 检查与代码块',()=>{
  const p=prepare('~~~python\n$$x$$\n~~~\n\n$$a\\tag{1}$$\n\n$$b\\tag{1}$$\n\n\\ref{missing}',cfg)
@@ -137,7 +180,7 @@ async function runTests(info){
  const b=prepare(raw,{...cfg,chapter_mode:'自定义章节号',chapter:9,start:3})
  assert(b.text.includes('mdw-number="9.3"')&&b.text.includes('mdw-number="9.4"')&&!b.text.includes('\\tag'),b.text)
  const code=formatted('<table><tr><td>1</td></tr></table>',{...cfg,cell_align:'右对齐'})
- assert(code.includes('text-align: right'),code.slice(-320))
+ assert(code.includes('text-align:right'),code.slice(-320))
  })
  await test('自定义模板、目录、参数及另存',async()=>{
  const dst=dir+'模板结果.docx'
@@ -167,9 +210,11 @@ async function runTests(info){
  const first=q('img').src;await readOutput(1);const second=q('img').src
  assert(first.startsWith('data:image/png')&&second.startsWith('data:image/png')&&first!==second)
  await readOutput(0);assert(q('img').src===first)
- const b=await batch();assert(b.skip===2)
+ const b=await batch();assert(b.skip===1&&b.ok===1&&doneFiles[0].dst.endsWith(' (3).docx'))
  })
  await test('多目录合并与含空格图片路径',async()=>{
+ by('same').checked=true
+ const r=await batch();assert(r.ok===2)
  await merge();assert(output.text.includes('E=mc'))
  const imgs=all('img',doc());assert(imgs.length===2&&imgs[0].src!==imgs[1].src)
  const dest=dir+'合并多图.docx';await exportTo(dest)
@@ -183,7 +228,7 @@ async function runTests(info){
  assert(t[0].dst.endsWith('A\\同名.docx')&&t[1].dst.endsWith('B\\同名.docx')&&t[0].overwrite)
  })
  await test('批量失败重试',async()=>{
- by('same').checked=true;files[1].src=dir+'B\\失败.md'
+ by('same').checked=true;by('overwrite').checked=true;files[1].src=dir+'B\\失败.md'
  const r=await batch();assert(r.fail===1&&r.ok===1)
  files[1].src=dir+'B\\同名.md'
  const v=await batch(true);assert(v.ok===1)
@@ -211,6 +256,31 @@ async function runTests(info){
  await run('convert');assert(all('.sheet',doc()).length>5)
  await exportTo(dir+'长文.docx')
  })
+ for(const [caseIndex,item] of (info.cases||[]).entries()){
+ await test('对照样本 '+item.name,async()=>{
+  cfg={...item.cfg};overrides={};linked=false;output=null
+  set(item.md)
+  const source=build(item.md,'html')
+  const page=formatted(await api('convert',source.args),cfg)
+  const html=clipboardHtml(page)
+  const doc=await api('convert',{...build(item.md,'docx').args,dst:dir+caseIndex+'.docx',overwrite:true})
+  await api('fixture',{caseIndex,exported:doc,prepared:source.meta.text,page,html})
+  if(item.name.includes('雷达全文')){
+   await run('convert')
+   assert(all('math',activeFrame.contentDocument).length===141&&all('caption',activeFrame.contentDocument).length===2,'全文公式和题注')
+   report.times[item.name+'页数']=all('.sheet',activeFrame.contentDocument).length
+   await run('edit');await wait(readyEdit)
+   const cap=all('caption',activeFrame.contentDocument)[1]
+   assert(cap.textContent.includes('不同检测算法')&&cap.querySelector('math'))
+   const td=cap.closest('table').querySelector('tbody td')
+   dbl(td);const field=q('textarea')
+   assert(field.value.trim()==='固定门限检测','表格编辑行号 '+field.value.slice(0,70))
+   write(field,' 修改值 ');key(field,'Enter',true);await sleep(80);await wait(readyEdit)
+   assert(src.value.includes('| 修改值 |')&&src.value.includes('### 表 2 不同检测算法'))
+   linked=false;invalidate()
+  }
+ })
+ }
  await test('Word 实际分页环境',async()=>{
  try{const data=await api('pdf',{src:dest});assert(data.startsWith('JVBER'));report.pdf=true}catch(e){report.warnings.push(String(e).slice(0,260));report.pdf=false;throw Error('未完成 Word PDF 验收')}
  })

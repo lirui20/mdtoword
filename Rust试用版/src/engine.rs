@@ -84,15 +84,16 @@ pub fn run(c: &mut Command, text: String, secs: u64) -> Res<String> {
         thread::sleep(Duration::from_millis(6));
     };
     let note = msg.join().map_err(|_| "日志读取失败")?;
-    if !status.success()
-        || note.contains("Could not fetch resource")
-        || note.contains("Could not load image")
-    {
+    if !status.success() {
         return Err(if note.is_empty() {
             format!("进程异常退出 {status}")
         } else {
-            note.chars().take(1200).collect()
+            note.chars().take(1500).collect()
         });
+    }
+    static WARNING: OnceLock<Regex> = OnceLock::new();
+    if !note.is_empty()&&WARNING.get_or_init(||Regex::new(r"(?i)could not (?:fetch|load|convert|read|determine image)|replacing image|couldn't find image|image.*not found|cannot convert").unwrap()).is_match(&note){
+        return Err(format!("图片或公式转换不完整，保留原文件。\n{}",note.chars().take(1500).collect::<String>()));
     }
     input.join().map_err(|_| "输入写入失败")?.map_err(err)?;
     out.join().map_err(|_| "转换结果读取失败".into())
@@ -212,10 +213,21 @@ fn images(
             if u.starts_with("data:image/") {
                 return c[0].to_string();
             }
-            let src = percent_encoding::percent_decode_str(u)
+            if u.to_ascii_lowercase().starts_with("https://")
+                || u.to_ascii_lowercase().starts_with("http://")
+            {
+                return c[0].to_owned();
+            }
+            let raw = if Path::new(u).is_absolute() {
+                u
+            } else {
+                u.split(['#', '?']).next().unwrap_or(u)
+            };
+            let src = percent_encoding::percent_decode_str(raw)
                 .decode_utf8_lossy()
                 .replace("&amp;", "&");
             if src.contains("://") || src.starts_with("//") || src.starts_with(r"\\") {
+                missing = "请先将网络图片保存为本地文件".to_owned();
                 return "<img src=\"\"".into();
             }
             let file = Path::new(&src);
@@ -230,7 +242,11 @@ fn images(
                 "gif" => "gif",
                 "bmp" => "bmp",
                 "webp" => "webp",
-                _ => return "<img src=\"\"".into(),
+                _ => {
+                    missing =
+                        format!("快速预览不支持此图片类型，请改用 PNG 或直接导出 Word：{src}");
+                    return "<img src=\"\"".into();
+                }
             };
             if let Some(doc) = archive.as_mut() {
                 if let Some(name) = src
@@ -264,21 +280,156 @@ fn images(
                     }
                 }
             }
-            missing = src;
+            missing = format!("找不到图片 {src}，请检查图片目录");
             "<img src=\"\"".to_string()
         })
         .into_owned();
     if !missing.is_empty() {
-        return Err(format!("找不到图片 {missing}，请检查图片目录"));
+        return Err(missing);
     }
     Ok(res)
 }
 
+pub fn image_paths(a: &V) -> Res<V> {
+    let root = Path::new(s(a, "folder"));
+    let mut resolved = serde_json::Map::new();
+    for item in a["names"].as_array().ok_or("缺少图片名称")? {
+        let Some(name) = item.as_str() else { continue };
+        let path = root.join(
+            percent_encoding::percent_decode_str(name)
+                .decode_utf8_lossy()
+                .as_ref(),
+        );
+        if path.is_file() {
+            resolved.insert(
+                name.into(),
+                json!(path.to_string_lossy().replace('\\', "/")),
+            );
+        }
+    }
+    Ok(V::Object(resolved))
+}
+// Tokenize quoted values without passing anything through a shell. Keep
+// output, readers, filters and external executables under app control.
+fn extra_args(input: &str) -> Res<Vec<String>> {
+    let mut args = vec![];
+    let mut token = String::new();
+    let mut quote = None;
+    for ch in input.chars() {
+        if Some(ch) == quote {
+            quote = None
+        } else if quote.is_none() && matches!(ch, '\'' | '"') {
+            quote = Some(ch)
+        } else if quote.is_none() && ch.is_whitespace() {
+            if !token.is_empty() {
+                args.push(std::mem::take(&mut token))
+            }
+        } else {
+            token.push(ch)
+        }
+    }
+    if quote.is_some() {
+        return Err("附加参数的引号不完整".into());
+    }
+    if !token.is_empty() {
+        args.push(token)
+    }
+    let mut result = Vec::new();
+    let mut it = args.into_iter();
+    loop {
+        let Some(arg) = it.next() else { break };
+        let (key, value) = arg
+            .split_once('=')
+            .map_or((arg.as_str(), None), |(k, v)| (k, Some(v)));
+        match key {
+            "--number-sections"
+            | "--no-highlight"
+            | "--preserve-tabs"
+            | "--strip-comments"
+            | "--fail-if-warnings"
+            | "--strip-empty-paragraphs"
+            | "--citeproc"
+            | "--standalone"
+            | "--verbose"
+            | "--quiet"
+            | "--listings"
+            | "--incremental"
+            | "--section-divs"
+            | "-N"
+            | "--toc"
+            | "--table-of-contents"
+            | "--sandbox"
+            | "--ascii"
+            | "--file-scope"
+            | "--natbib"
+            | "--biblatex"
+            | "--prefer-ascii"
+            | "--lof"
+            | "--lot"
+            | "--list-of-figures"
+            | "--list-of-tables"
+            | "-s" => result.push(arg),
+            "--shift-heading-level-by"
+            | "--toc-depth"
+            | "--highlight-style"
+            | "--wrap"
+            | "--columns"
+            | "--tab-stop"
+            | "--dpi"
+            | "--number-offset"
+            | "--top-level-division"
+            | "--metadata"
+            | "--variable"
+            | "--eol"
+            | "--track-changes"
+            | "--bibliography"
+            | "--csl"
+            | "--citation-abbreviations"
+            | "--metadata-file"
+            | "--reference-location"
+            | "--markdown-headings"
+            | "--syntax-highlighting"
+            | "--id-prefix"
+            | "--default-image-extension"
+            | "--indented-code-classes"
+            | "--resource-path"
+            | "-M"
+            | "-V" => {
+                let val = match value {
+                    Some(v) => v.to_owned(),
+                    None => it
+                        .next()
+                        .filter(|x| {
+                            !x.starts_with('-') || x[1..].bytes().all(|b| b.is_ascii_digit())
+                        })
+                        .ok_or_else(|| format!("{key} 缺少参数值"))?,
+                };
+                if val.is_empty() {
+                    return Err(format!("{key} 缺少参数值"));
+                }
+                result.push(key.to_owned());
+                result.push(val)
+            }
+            _ => {
+                return Err(format!(
+                    "请检查附加参数 {arg}，输出位置和文件类型由软件管理"
+                ))
+            }
+        }
+    }
+    Ok(result)
+}
 pub fn convert(a: &V) -> Res<V> {
     let mode = s(a, "mode");
     let cfg = &a["cfg"];
     let mut cmd = pandoc()?;
     let mut roots = vec![];
+    let extra = extra_args(s(a, "extra"))?;
+    for pair in extra.windows(2) {
+        if pair[0] == "--resource-path" {
+            roots.extend(std::env::split_paths(&pair[1]))
+        }
+    }
     for dir in [s(a, "folder"), s(cfg, "resource")] {
         if !dir.is_empty() {
             roots.push(PathBuf::from(dir))
@@ -310,20 +461,16 @@ pub fn convert(a: &V) -> Res<V> {
     {
         return Err("输入格式无效".into());
     }
-    if fmt.starts_with("markdown") && !fmt.contains("lists_without_preceding_blankline") {
+    if fmt.split(['+', '-']).next() == Some("markdown")
+        && !fmt.contains("lists_without_preceding_blankline")
+    {
         fmt.push_str("+lists_without_preceding_blankline")
     }
     let lua = if on(a, "math") {
-        if fmt.starts_with("markdown") {
-            for flag in [
-                "tex_math_single_backslash",
-                "tex_math_dollars",
-                "bracketed_spans",
-            ] {
-                if !fmt.contains(flag) {
-                    fmt.push('+');
-                    fmt.push_str(flag)
-                }
+        for flag in ["tex_math_single_backslash", "tex_math_dollars"] {
+            if !fmt.contains(flag) {
+                fmt.push('+');
+                fmt.push_str(flag)
             }
         }
         include_str!("eq.lua")
@@ -339,52 +486,24 @@ pub fn convert(a: &V) -> Res<V> {
     if on(a, "toc") {
         cmd.arg("--toc");
     }
-    for arg in s(a, "extra").split_whitespace() {
-        let k = arg.split('=').next().unwrap_or("");
-        if !matches!(
-            k,
-            "--number-sections"
-                | "--shift-heading-level-by"
-                | "--toc-depth"
-                | "--highlight-style"
-                | "--no-highlight"
-                | "--wrap"
-                | "--columns"
-                | "--preserve-tabs"
-                | "--tab-stop"
-                | "--strip-comments"
-                | "--fail-if-warnings"
-                | "--dpi"
-                | "--strip-empty-paragraphs"
-                | "--number-offset"
-                | "--top-level-division"
-                | "--citeproc"
-                | "--standalone"
-                | "--verbose"
-                | "--quiet"
-                | "--metadata"
-                | "--variable"
-                | "--eol"
-                | "--track-changes"
-                | "--listings"
-                | "--incremental"
-                | "--section-divs"
-                | "-N"
-        ) {
-            return Err(format!(
-                "请检查附加参数 {arg}，使用 --参数=值，输出位置由程序管理"
-            ));
-        }
-        cmd.arg(arg);
-    }
+    cmd.args(extra);
     let text = s(a, "text").to_owned();
     if mode == "html" {
-        cmd.args(["-t", "html5", "--mathml", "--wrap=none"]);
-        return Ok(json!(images(run(&mut cmd, text, 90)?, &roots, None)?));
+        cmd.args(["-t", "html5", "--standalone", "--mathml", "--wrap=none"]);
+        let html = run(&mut cmd, text, 120)?;
+        let fragment = html
+            .split_once("<body>")
+            .and_then(|(_, body)| body.rsplit_once("</body>"))
+            .map(|(v, _)| v)
+            .unwrap_or(&html);
+        return Ok(json!(images(fragment.to_string(), &roots, None)?));
     }
     let custom = s(a, "template");
     if !custom.is_empty() {
         docx(Path::new(custom))?;
+        if !Path::new(custom).is_file() {
+            return Err(format!("参考样式文档不存在：{custom}"));
+        }
         cmd.arg("--reference-doc").arg(custom);
     }
     let input = tempfile::Builder::new()
