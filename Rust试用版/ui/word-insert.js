@@ -123,6 +123,24 @@ function runConversion(request=api){
  return conversionMode==='word'?insertIntoWord(request):job(()=>convertSource())
 }
 
+// A .doc may display editable math until the first save. Warn before writing,
+// once per document window in this session if the user elects to continue.
+const legacyAllowed=new Set()
+async function confirmLegacyMath(target,html){
+ if(!/\.doc$/i.test(target.path||target.name)||!/<math[\s>]/i.test(html))return true
+ const key=JSON.stringify([target.pid,target.handle,target.path,target.name])
+ if(legacyAllowed.has(key))return true
+ const dialog=by('legacyWord')
+ by('legacyName').textContent=target.name
+ dialog.returnValue=''
+ const accepted=await new Promise(resolve=>{
+  dialog.onclose=()=>{dialog.onclose=null;resolve(dialog.returnValue==='insert')}
+  dialog.showModal()
+ })
+ if(accepted)legacyAllowed.add(key)
+ return accepted
+}
+
 function insertIntoWord(request=api,switchOnly=false){
  return job(async()=>{
   if(!switchOnly&&!src.value.trim()){notice('请先输入 Markdown',true);return}

@@ -52,11 +52,26 @@ impl Object {
     fn object(&self, key: &str) -> Res<Self> {
         IDispatch::try_from(&self.get(key)?).map(Self).map_err(err)
     }
+    fn item(&self, index: i32) -> Res<Self> {
+        let v = self.invoke(
+            "Item",
+            DISPATCH_METHOD | DISPATCH_PROPERTYGET,
+            &mut [index.into()],
+        )?;
+        IDispatch::try_from(&v).map(Self).map_err(err)
+    }
+    fn points(&self, key: &str) -> Res<f64> {
+        f64::try_from(&self.get(key)?).map_err(err)
+    }
     fn int(&self, key: &str) -> Res<i32> {
         i32::try_from(&self.get(key)?).map_err(err)
     }
     fn boolean(&self, key: &str) -> Res<bool> {
         bool::try_from(&self.get(key)?).map_err(err)
+    }
+    fn information(&self, index: i32) -> Res<bool> {
+        let value = self.invoke("Information", DISPATCH_PROPERTYGET, &mut [index.into()])?;
+        bool::try_from(&value).map_err(err)
     }
     fn text(&self, key: &str) -> Res<String> {
         BSTR::try_from(&self.get(key)?)
@@ -137,6 +152,63 @@ struct Destination {
     range: Object,
 }
 
+// The collapsed Range belongs to the section containing the insertion point.
+// Word's column widths already exclude the margins, gutter and column gaps.
+fn available_area(range: &Object) -> Res<(i32, i32)> {
+    let page = range.object("PageSetup")?;
+    let cols = page.object("TextColumns")?;
+    let count = cols.int("Count")?;
+    let mut width = cols.item(1)?.points("Width")?;
+    // A block may flow to the next column, including in uneven layouts.
+    if count > 1 && !cols.boolean("EvenlySpaced")? {
+        for i in 2..=count {
+            width = width.min(cols.item(i)?.points("Width")?);
+        }
+    }
+    if range.information(12)? {
+        let cell = range.object("Cells")?.item(1)?;
+        width = width.min(
+            cell.points("Width")? - cell.points("LeftPadding")? - cell.points("RightPadding")?,
+        );
+    }
+    let mut height = page.points("PageHeight")?
+        - page.points("TopMargin")?.abs()
+        - page.points("BottomMargin")?.abs();
+    if page.int("GutterPos")? == 1 {
+        height -= page.points("Gutter")?;
+    }
+    // Word returns Single precision points. Round only after conversion to twips.
+    let twips = |points: f64| (points * 20.).round() as i32;
+    let area = (twips(width), twips(height));
+    if !(1..=31680).contains(&area.0) || !(1..=31680).contains(&area.1) {
+        return Err("无法确定 Word 正文或单元格的可用尺寸，请检查光标位置和页面设置".into());
+    }
+    Ok(area)
+}
+
+fn insertion_restriction(range: &Object) -> Res<&'static str> {
+    // wdInFieldCode / wdInFieldResult. Word can silently discard inserted
+    // text the next time a REF, TOC, or other field gets updated.
+    if range.information(44)? || range.information(45)? {
+        return Ok("光标位于域或超链接中，请在域外的正文中单击后重试");
+    }
+    if range.object("OMaths")?.int("Count")? > 0 {
+        return Ok("新内容会并入已有公式，请将光标移到公式外的正文中或另起一段");
+    }
+    // At the outside edge Word can report wdInContentControl with no parent.
+    if range.information(46)? {
+        if let Ok(control) = range.object("ParentContentControl") {
+            if control.boolean("LockContents")? {
+                return Ok("此内容控件已锁定，请在控件外单击后重试");
+            }
+            if control.int("Type")? != 0 {
+                return Ok("此控件不支持插入带格式的内容，请在正文或富文本控件中单击");
+            }
+        }
+    }
+    Ok("")
+}
+
 fn inspect(h: HWND) -> Res<Destination> {
     let window = pane(h)?;
     let doc = window.object("Document")?;
@@ -166,7 +238,7 @@ fn inspect(h: HWND) -> Res<Destination> {
     } else if start != end {
         "选中了内容，请先在 Word 中单击插入位置"
     } else {
-        ""
+        insertion_restriction(&range)?
     };
     let info = json!({"handle":h.0 as usize,"pid":pid(h),"name":name,"path":path,
         "start":start,"end":end,"story":story,"left":left,"inline":inline,"reason":reason});
@@ -243,6 +315,56 @@ fn list() -> Res<V> {
     Ok(V::Array(items))
 }
 
+// When a block follows the last character of a paragraph, reuse its existing
+// break. Never move into the next table, a section break or a special range.
+fn after_break(range: &Object, pos: i32, end: i32) -> Res<Option<Object>> {
+    if pos + 1 >= end || range.information(12)? {
+        return Ok(None);
+    }
+    let next = range.object("Duplicate")?;
+    next.method("SetRange", &mut [pos.into(), (pos + 1).into()])?;
+    if next.text("Text")? != "\r" {
+        return Ok(None);
+    }
+    next.method("Collapse", &mut [0i32.into()])?;
+    if next.int("Start")? != pos + 1
+        || next.information(12)?
+        || !insertion_restriction(&next)?.is_empty()
+    {
+        return Ok(None);
+    }
+    Ok(Some(next))
+}
+
+fn split_insert(doc: &Object, range: &Object, pos: i32, end: i32, args: &mut [VARIANT]) -> Res<()> {
+    let undo = doc.object("Application")?.object("UndoRecord")?;
+    undo.method("StartCustomRecord", &mut ["MDWord 插入".into()])?;
+    // Preserve paragraph style, manual alignment and list membership on
+    // both sides. Keep a range around just our break in case InsertFile fails.
+    let write = (|| -> Res<()> {
+        range.method("InsertBefore", &mut ["\r".into()])?;
+        let result = (|| -> Res<()> {
+            let at = range.object("Duplicate")?;
+            at.method("Collapse", &mut [0i32.into()])?;
+            if at.int("Start")? != pos + 1 || at.int("End")? != pos + 1 {
+                return Err("Word 未在预期位置分段".into());
+            }
+            at.method("InsertFile", args)
+        })();
+        if result.is_err()
+            && doc.object("Content")?.int("End")? == end + 1
+            && range.int("Start")? == pos
+            && range.int("End")? == pos + 1
+            && range.text("Text")? == "\r"
+        {
+            range.method("Delete", &mut [])?;
+        }
+        result
+    })();
+    let closed = undo.method("EndCustomRecord", &mut []);
+    write.and(closed)
+}
+
 fn insert(dest: Destination, file: &Path, inline: bool) -> Res<V> {
     let Destination {
         range,
@@ -256,14 +378,22 @@ fn insert(dest: Destination, file: &Path, inline: bool) -> Res<V> {
     if inline {
         args.push("MDWordFragment".into())
     }
-    // Only the captured, collapsed Range is ever written to. Do not retry a
-    // failed COM write: the server may already have performed the insertion.
+    // Never retry a failed COM write: the server may already have performed it.
     if start != range.int("End")? || start as i64 != info["start"].as_i64().unwrap_or(-1) {
         return Err("Word 光标已移动，请重试".into());
     }
-    range
-        .method("InsertFile", &mut args)
-        .map_err(|e| format!("Word 无法插入，请检查只读状态和光标位置，重试前请先核对文档。{e}"))?;
+    let mut base = start;
+    let result = if !inline && info["left"] == true {
+        if let Some(next) = after_break(&range, start, old_end)? {
+            base += 1;
+            next.method("InsertFile", &mut args)
+        } else {
+            split_insert(&doc, &range, start, old_end, &mut args)
+        }
+    } else {
+        range.method("InsertFile", &mut args)
+    };
+    result.map_err(|e| format!("Word 插入未能确认，请核对文档和光标位置后再操作。{e}"))?;
     // InsertFile does not expand the Range. Advance the caret without selecting
     // the inserted text or saving the user's file.
     let delta = doc.object("Content")?.int("End")? - old_end;
@@ -271,7 +401,7 @@ fn insert(dest: Destination, file: &Path, inline: bool) -> Res<V> {
         return Err("未能确认插入结果，请先检查 Word 文档再重试".into());
     }
     let moved = (|| -> Res<()> {
-        let pos = start + delta;
+        let pos = base + delta;
         window.method("Activate", &mut [])?;
         window
             .object("Selection")?
@@ -281,7 +411,7 @@ fn insert(dest: Destination, file: &Path, inline: bool) -> Res<V> {
     Ok(json!({"name":info["name"],"moved":moved}))
 }
 
-fn sta(f: impl FnOnce() -> Res<V> + Send + 'static, read_only: bool) -> Res<V> {
+fn sta<T: Send + 'static>(f: impl FnOnce() -> Res<T> + Send + 'static, read_only: bool) -> Res<T> {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     thread::spawn(move || {
         let result = unsafe {
@@ -308,16 +438,35 @@ pub fn targets() -> Res<V> {
 }
 pub fn send(mut a: V) -> Res<V> {
     let chosen = a["target"].take();
-    let tmp = tempfile::tempdir_in(scratch()).map_err(err)?;
+    let target = chosen.clone();
+    let area = sta(move || available_area(&find(&target)?.range), true)?;
+    let tmp = tempfile::Builder::new()
+        .prefix("MDW")
+        .rand_bytes(14)
+        .tempdir_in(scratch())
+        .map_err(err)?;
     let file = tmp.path().join("fragment.docx");
     a["mode"] = json!("word-fragment");
     a["dst"] = json!(file);
     a["fragment"] = chosen.clone();
+    a["fragment"]["widthTwips"] = json!(area.0);
+    a["fragment"]["heightTwips"] = json!(area.1);
+    // The temporary directory name is unique per insertion and alphanumeric.
+    a["fragment"]["refPrefix"] = json!(tmp.path().file_name().unwrap().to_string_lossy());
     let inline = convert(&a)?.as_bool() == Some(true);
     sta(
         move || {
             let _keep = tmp;
-            let dest = find(&chosen)?;
+            let mut dest = find(&chosen)?;
+            if !inline && dest.info["left"] == true {
+                // UndoRecord groups edits only for the active Word document.
+                // Activation can run document events, so revalidate before writing.
+                dest.window.method("Activate", &mut [])?;
+                dest = find(&chosen)?;
+            }
+            if area != available_area(&dest.range)? {
+                return Err("Word 的可用尺寸已变化，本次未插入，请确认页面设置后重试".into());
+            }
             insert(dest, &file, inline)
         },
         false,
@@ -338,19 +487,39 @@ mod tests {
         let rows = items.as_array().unwrap();
         for test in job.as_array().unwrap() {
             let path = s(test, "path");
-            assert!(path.contains("MDWordQA-") && path.ends_with(".docx"));
+            assert!(
+                path.contains("MDWordQA-")
+                    && [".docx", ".doc", ".docm"]
+                        .iter()
+                        .any(|ext| path.ends_with(ext))
+            );
             let target = rows
                 .iter()
                 .find(|t| s(t, "path") == path)
                 .expect("QA document not found");
             if test["blocked"] == true {
-                assert!(!s(target, "reason").is_empty());
+                let reason = s(target, "reason");
+                assert!(
+                    !reason.is_empty() && reason.contains(s(test, "reason")),
+                    "{reason}"
+                );
+                let selected = target.clone();
+                let refusal = sta(move || find(&selected).map(|_| ()), true).unwrap_err();
+                assert_eq!(refusal, reason);
                 continue;
             }
             assert!(s(target, "reason").is_empty());
             let mut args = test.clone();
             args["target"] = target.clone();
-            if test["stale"] == true {
+            if test["missing_file"] == true {
+                let tmp = tempfile::tempdir().unwrap();
+                let missing = tmp.path().join("missing-fragment.docx");
+                let selected = target.clone();
+                let failure = sta(move || insert(find(&selected)?, &missing, false), false);
+                assert!(failure.is_err());
+            } else if test["bad_input"] == true {
+                assert!(send(args).is_err());
+            } else if test["stale"] == true {
                 args["target"]["start"] = json!(-1);
                 assert!(send(args).is_err());
             } else {

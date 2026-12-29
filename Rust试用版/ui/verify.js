@@ -116,6 +116,32 @@ async function runTests(info){
    assert(!findWordDestination([blank],{unsaved:true}))
   }finally{if(by('wordDialog').open)by('wordDialog').close();restoreConversion(true);set('')}
  })
+ await test('旧版 DOC 的公式提示可取消、可继续，DOCX 与纯文本不打扰',async()=>{
+  const old={name:'兼容.DOC',path:'D:/兼容.DOC',handle:7,pid:9}
+  let count=0
+  const mock=async op=>{
+   if(op==='word_targets')return [old]
+   assert(op==='word_insert');count++
+   return {name:old.name,moved:true}
+  }
+  try{
+   assert(await confirmLegacyMath(old,'普通文字'))
+   assert(await confirmLegacyMath({...old,path:'D:/新文件.docx'},'<math>'))
+   set('这里有公式 $x_{t,i}$')
+   const stop=insertIntoWord(mock)
+   await wait(()=>by('legacyWord').open)
+   assert(by('legacyName').textContent===old.name)
+   by('legacyCancel').click();await stop
+   assert(count===0&&!src.readOnly)
+   const go=runConversion(mock)
+   await wait(()=>by('legacyWord').open)
+   by('legacyContinue').click();await go
+   assert(count===1&&await confirmLegacyMath(old,'<math>'))
+  }finally{
+   if(by('legacyWord').open)by('legacyWord').close()
+   legacyAllowed.clear();restoreConversion(true);set('')
+  }
+ })
  await test('左侧批量粘贴、选区替换和撤销重做',async()=>{
  const old='前文和后文',plain='标题\r\n$$x=1$$\r\n正文',expected='前文标题\n$$x=1$$\n正文后文'
  set(old);src.focus();src.setSelectionRange(2,3)

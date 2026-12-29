@@ -293,6 +293,11 @@ async function convertSource(target=null,request=api){
  if(ver!==version)return
  if(target){
   if(!await mount(html,meta,ver,false)||ver!==version)return
+  if(!await confirmLegacyMath(target,html)){
+   statusBar.textContent='已取消插入 · 可另存为 .docx 后切换目标文档'
+   return
+  }
+  if(ver!==version)return
   statusBar.textContent='正在插入 Word…';by('convert').textContent='插入中…'
   const result=await request('word_insert',{...build(text,'docx').args,target})
   statusBar.textContent='已插入 · '+result.name

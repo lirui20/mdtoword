@@ -440,11 +440,11 @@ fn align(t: &str) -> &str {
         _ => "center",
     }
 }
-fn eq(t: &X) -> bool {
+fn equation_tag(t: &X) -> Option<&X> {
     let mut rows = t.kids.iter().filter(|x| x.name == "w:tr");
-    let Some(row) = rows.next() else { return false };
+    let row = rows.next()?;
     let cells: Vec<_> = row.kids.iter().filter(|x| x.name == "w:tc").collect();
-    rows.next().is_none()
+    (rows.next().is_none()
         && cells.len() == 3
         && cells[0].text().trim().is_empty()
         && !cells[0].has("m:oMath")
@@ -454,7 +454,8 @@ fn eq(t: &X) -> bool {
             .trim()
             .strip_prefix('(')
             .and_then(|s| s.strip_suffix(')'))
-            .is_some_and(|s| !s.is_empty() && !s.contains(')'))
+            .is_some_and(|s| !s.is_empty() && !s.contains(')')))
+        .then(|| cells[2])
 }
 fn measure(x: &X) -> f64 {
     if matches!(x.name.as_str(), "w:t" | "m:t") {
@@ -466,7 +467,7 @@ fn measure(x: &X) -> f64 {
         x.kids.iter().map(measure).sum()
     }
 }
-fn widths(t: &X, total: i32, equation: bool) -> Vec<i32> {
+fn widths(t: &X, total: i32, tag_width: Option<i32>) -> Vec<i32> {
     let Some(grid) = t.find("w:tblGrid") else {
         return vec![];
     };
@@ -476,12 +477,17 @@ fn widths(t: &X, total: i32, equation: bool) -> Vec<i32> {
         .map(|col| col.attr("w:w").parse().unwrap_or(0.))
         .collect();
     let num = weights.len();
-    if num == 0 || equation && num != 3 {
+    if num == 0 || tag_width.is_some() && num != 3 {
         return vec![];
     }
-    if equation {
-        weights = vec![8., 84., 8.]
-    } else if weights.iter().all(|w| *w == weights[0]) {
+    if let Some(needed) = tag_width {
+        // Keep equal side columns so a longer number or a narrow Word column
+        // doesn't wrap a normal tag like (1.2) or shift the equation off centre.
+        let side = (total as f64 * 0.08).round() as i32;
+        let side = side.max(needed.min(total / 4));
+        return vec![side, total - 2 * side, side];
+    }
+    if weights.iter().all(|w| *w == weights[0]) {
         weights.fill(2.5);
         for row in t.kids.iter().filter(|x| x.name == "w:tr") {
             let cells: Vec<_> = row.kids.iter().filter(|v| v.name == "w:tc").collect();
@@ -572,10 +578,11 @@ fn table_line(side: &mut X, c: &V, inside: bool, size: i32, color: &str) {
     let color = if imported { s(row, "color").trim_start_matches('#') } else { color };
     side.set("w:val", "single").set("w:sz", size).set("w:color", color);
 }
-fn table(t: &mut X, c: &V, total: i32, default: bool) {
-    let equation = eq(t);
+fn table(t: &mut X, c: &V, total: i32, default: bool, inserting: bool) {
+    let tag = equation_tag(t);
+    let equation = tag.is_some();
     let template = !default && !equation;
-    if template {
+    if template && !inserting {
         if let Some(pref) = t.find("w:tblPr").and_then(|p| p.find("w:tblW")) {
             let value = pref.attr("w:w").parse::<i32>().unwrap_or_default();
             if value > 0
@@ -589,7 +596,14 @@ fn table(t: &mut X, c: &V, total: i32, default: bool) {
             }
         }
     }
-    let cols = widths(t, total, equation);
+    let tag_width = tag.map(|cell| {
+        if !inserting {
+            return 0;
+        }
+        let half_points = if default && book(c) { 21 } else { size(c, "size").max(22) };
+        (measure(cell) * f64::from(half_points) * 10.).ceil() as i32
+    });
+    let cols = widths(t, total, tag_width);
     if cols.is_empty() {
         return;
     }
@@ -726,7 +740,7 @@ fn table(t: &mut X, c: &V, total: i32, default: bool) {
     }
 }
 
-fn references(body: &mut X) -> Res<()> {
+fn references(body: &mut X, prefix: &str) -> Res<()> {
     let mut targets = HashMap::new();
     body.each("w:hyperlink", &mut |l| {
         let key = l.attr("w:anchor").to_owned();
@@ -734,6 +748,9 @@ fn references(body: &mut X) -> Res<()> {
             && key.starts_with("MDWref")
             && key[6..].chars().all(|x| x.is_ascii_digit())
         {
+            // Word silently discards a duplicate bookmark on InsertFile.
+            // Rename its REF field and bookmark together for this fragment.
+            let key = format!("{prefix}{key}");
             let val = l.text();
             targets.insert(val, key.clone());
             l.name = "w:fldSimple".into();
@@ -798,7 +815,7 @@ fn references(body: &mut X) -> Res<()> {
         }
     };
     body.each("w:tbl", &mut |t| {
-        if eq(t) {
+        if equation_tag(t).is_some() {
             if let Some(cell) = t
                 .get("w:tr")
                 .kids
@@ -1008,7 +1025,63 @@ fn paragraph(
         }
     }
 }
-fn document(x: &mut X, c: &V, default: bool, numbers: Option<&mut X>) -> Res<()> {
+// Word reads both the inline drawing extent and the picture transform.
+// Keep them identical. The inputs are in EMUs (635 EMUs per twip).
+fn fit_drawings(root: &mut X, max_w: i64, max_h: i64) {
+    root.each("w:drawing", &mut |drawing| {
+        let mut size = None;
+        drawing.each("wp:extent", &mut |v| {
+            let w = v.attr("cx").parse::<i64>().unwrap_or(0);
+            let h = v.attr("cy").parse::<i64>().unwrap_or(0);
+            if w > 0 && h > 0 && (w > max_w || h > max_h) {
+                let scale = (max_w as f64 / w as f64).min(max_h as f64 / h as f64);
+                let scaled = |n| ((n as f64 * scale).round_ties_even() as i64).max(1);
+                let dims = (scaled(w), scaled(h));
+                v.set("cx", dims.0).set("cy", dims.1);
+                size = Some(dims);
+            }
+        });
+        if let Some((w, h)) = size {
+            drawing.each("a:xfrm", &mut |trans| {
+                if trans.find("a:ext").is_some() {
+                    trans.get("a:ext").set("cx", w).set("cy", h);
+                }
+            });
+        }
+    });
+}
+
+fn fit_cell_drawings(table: &mut X, max_h: i64) {
+    if !table.has("w:drawing") {
+        return;
+    }
+    let padding = |pr: Option<&X>, side, fallback| {
+        pr.and_then(|p| p.find(side))
+            .and_then(|x| x.attr("w:w").parse::<i64>().ok())
+            .unwrap_or(fallback)
+    };
+    let margins = table.find("w:tblPr").and_then(|p| p.find("w:tblCellMar"));
+    let left = padding(margins, "w:left", 108);
+    let right = padding(margins, "w:right", 108);
+    table.each("w:tc", &mut |cell| {
+        let Some(tc) = cell.find("w:tcPr") else { return };
+        let tc_mar = tc.find("w:tcMar");
+        let width = padding(Some(tc), "w:tcW", 0)
+            - padding(tc_mar, "w:left", left)
+            - padding(tc_mar, "w:right", right);
+        if width > 0 {
+            fit_drawings(cell, width * 635, max_h);
+        }
+    });
+}
+
+fn document(
+    x: &mut X,
+    c: &V,
+    default: bool,
+    numbers: Option<&mut X>,
+    target: Option<&V>,
+) -> Res<()> {
     let body = x.get("w:body");
     let mut width = 8306;
     if default {
@@ -1029,26 +1102,6 @@ fn document(x: &mut X, c: &V, default: bool, numbers: Option<&mut X>) -> Res<()>
             }
         }
         math_text(body, c, None);
-        let lim = width as i64 * 635 * n(c, "image") as i64 / 100;
-        body.each("w:drawing", &mut |drawing| {
-            let mut size = None;
-            drawing.each("wp:extent", &mut |v| {
-                let w = v.attr("cx").parse::<i64>().unwrap_or(0);
-                let h = v.attr("cy").parse::<i64>().unwrap_or(0);
-                if w > lim && w > 0 {
-                    let height = (h as f64 * lim as f64 / w as f64).round_ties_even() as i64;
-                    v.set("cx", lim).set("cy", height);
-                    size = Some(height);
-                }
-            });
-            if let Some(h) = size {
-                drawing.each("a:xfrm", &mut |trans| {
-                    if trans.find("a:ext").is_some() {
-                        trans.get("a:ext").set("cx", lim).set("cy", h);
-                    }
-                });
-            }
-        });
         let levels = numbers.as_deref().map(decimal_levels).unwrap_or_default();
         let mut used = std::collections::HashSet::new();
         let mut refs = false;
@@ -1062,7 +1115,7 @@ fn document(x: &mut X, c: &V, default: bool, numbers: Option<&mut X>) -> Res<()>
             }
             let follow = body.kids.get(i + 1).is_some_and(|x| match x.name.as_str() {
                 "w:p" => x.find("m:oMathPara").is_some(),
-                "w:tbl" => eq(x),
+                "w:tbl" => equation_tag(x).is_some(),
                 _ => false,
             });
             paragraph(
@@ -1091,13 +1144,29 @@ fn document(x: &mut X, c: &V, default: bool, numbers: Option<&mut X>) -> Res<()>
                 - m.attr("w:gutter").parse::<i32>().unwrap_or_default();
         }
     }
+    // InsertFile discards the fragment's section. Both ordinary tables and
+    // numbered equations need the destination width before calculating cells.
+    if let Some(t) = target {
+        width = t["widthTwips"].as_i64().and_then(|n| n.try_into().ok()).unwrap_or(width);
+    }
     if width <= 0 {
         return Err("页边距过宽，请调整版心".into());
     }
-    for tbl in body.kids.iter_mut().filter(|v| v.name == "w:tbl") {
-        table(tbl, c, width, default)
+    // Leave room for the picture's line and caption, even on landscape pages.
+    let max_h = target.and_then(|t| t["heightTwips"].as_i64())
+        .map(|h| (h - 2 * i64::from(line(c).max(240))).max(h / 2) * 635)
+        .unwrap_or(i64::MAX);
+    if default || target.is_some() {
+        let pct = if default { n(c, "image").clamp(1., 100.) as i64 } else { 100 };
+        fit_drawings(body, i64::from(width) * 635 * pct / 100, max_h);
     }
-    references(body)?;
+    for tbl in body.kids.iter_mut().filter(|v| v.name == "w:tbl") {
+        table(tbl, c, width, default, target.is_some());
+        if target.is_some() {
+            fit_cell_drawings(tbl, max_h);
+        }
+    }
+    references(body, target.map_or("", |t| s(t, "refPrefix")))?;
     if default {
         for p in body.kids.iter_mut().filter(|p| {
             p.name == "w:p" && matches!(p.style(), "ImageCaption" | "TableCaption" | "Caption")
@@ -1222,9 +1291,8 @@ fn fragment(doc: &mut X, styles: &mut X, target: &V) -> Res<bool> {
             return Ok(true);
         }
     }
-    if on(target, "left") {
-        body.kids.insert(0, X::new("w:p"))
-    }
+    // Split the destination paragraph in Word. A leading empty paragraph
+    // here would give the text before the caret the fragment's Normal style.
     Ok(false)
 }
 pub fn layout(input: &Path, output: &Path, c: &V, default: bool, target: Option<&V>) -> Res<bool> {
@@ -1258,7 +1326,7 @@ pub fn layout(input: &Path, output: &Path, c: &V, default: bool, target: Option<
         } else {
             None
         };
-    document(&mut doc, c, default, numbers.as_mut())?;
+    document(&mut doc, c, default, numbers.as_mut(), target)?;
     let inline = if let Some(target) = target {
         fragment(&mut doc, style_root.as_mut().unwrap(), target)?
     } else {
