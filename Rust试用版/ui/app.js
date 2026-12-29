@@ -633,6 +633,7 @@ action('merge',()=>job(merge))
 async function start(){
  const info=await api('init')
  verify=info.verify
+ initSplitter(verify)
  let saved
  if(!verify)try{saved=JSON.parse(localStorage.getItem('layout-v3')||localStorage.getItem('layout-v2')||'{}')}catch{}
  ;({cfg,profiles,profileName}=loadProfiles(saved))

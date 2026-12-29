@@ -74,7 +74,7 @@ function sanitize(root,c){
 function formatTables(root,c,book){
  const three=c.table==='三线表',grid=c.table==='普通网格'
  const lines=c.tableLines?.kind===c.table?c.tableLines:null
- const stroke=line=>line.width+'pt solid '+line.color
+ const stroke=line=>line.width+'pt solid '+(line.color==='auto'?'#000000':line.color)
  const outer=lines?stroke(lines.outer):'1.5pt solid #000'
  const latin=c.cell_latin==='跟随正文'?c.latin:c.cell_latin,cn=c.cell_font==='跟随正文'?c.font:c.cell_font
  for(const table of all('table',root)){
@@ -303,10 +303,11 @@ const officeCache=new Map()
 async function officeBranches(root,latin){
  const requests=new Map()
  const branches=all('math',root).map((m,index)=>{
-  const num=m.querySelector('mn')||all('mi,mo,mtext',m).find(n=>/\d/.test(n.textContent))
-  if(!num)return ''
-  const style=num.getAttribute('style')||''
-  const face=config.options.latin.find(v=>style.includes(v))||latin
+  // Give every equation the same native Office branch, including variables
+  // and subscripts without digits. The preview already carries the text face.
+  const style=m.querySelector('mn,mi')?.getAttribute('style')||''
+  const family=/font-family:\s*'([^']+)'/i.exec(style)?.[1]
+  const face=safeWordFont(family)?family:latin
   try{return officePart(m,face)}catch{
    const tex=m.querySelector('annotation[encoding="application/x-tex"]')?.textContent
    if(!tex)return ''
@@ -334,9 +335,45 @@ async function officeBranches(root,latin){
     if(officeCache.size>=96)officeCache.delete(officeCache.keys().next().value)
     officeCache.set(key,html)
    }
-  }catch{/* Retain the original MathML for this expression only. */}
+  }catch{/* Keep the presentation MathML for this expression only. */}
  }
  return branches
+}
+function wordParagraphs(root){
+ // Work on the clipboard clone only. CSSOM serialisation can lose mso-*
+ // properties, so keep the original inline CSS, especially gd line units.
+ for(const el of all('p,h1,h2,h3,h4,h5,h6,li,td,th',root)){
+  let css=el.getAttribute('style')||''
+  if(!css)continue
+  const face=/font-family:\s*'([^']+)'/i.exec(css)?.[1]
+  if(safeWordFont(face)&&!css.includes('mso-ascii-font-family:'))
+   css+="mso-ascii-font-family:'"+face+"';mso-hansi-font-family:'"+face+"';"
+  const size=/font-size:\s*([\d.]+)pt/.exec(css)
+  if(size)css=css.replace(/text-indent:\s*([\d.]+)em;/,(_,em)=>
+   'text-indent:'+Number((Number(em)*Number(size[1])).toFixed(3))+'pt;')
+  if(el.style.textAlign==='justify')css+='text-justify:inter-ideograph;'
+  for(const edge of ['top','bottom']){
+   const margin=el.style.getPropertyValue('margin-'+edge)
+   if(!margin)continue
+   const value=parseFloat(margin)===0?'0pt':margin
+   // As in Word's saved HTML, pair each point fallback with its own gd
+   // override. A later margin shorthand would reset both line-unit values.
+   const line=css.match(new RegExp('mso-para-margin-'+edge+':[\\d.]+gd;'))
+   if(line)css=css.replace(line[0],'')
+   css+='margin-'+edge+':'+value+';'+(line?.[0]||'mso-margin-'+edge+'-alt:'+value+';')
+  }
+  paint(el,css)
+ }
+}
+function cleanWordMath(root){
+ // Consume the TeX annotations in officeBranches first. Some Word versions
+ // expose them as duplicate text when importing the MathML fallback.
+ for(const n of all('math annotation,math annotation-xml',root))n.remove()
+ for(const n of all('math semantics',root)){
+  if(n.firstElementChild)n.replaceWith(n.firstElementChild)
+  else n.replaceWith(...n.childNodes)
+ }
+ for(const m of all('math',root))m.setAttribute('xmlns','http://www.w3.org/1998/Math/MathML')
 }
 async function clipboardHtml(html,latin=cfg.latin){
  if(!safeWordFont(latin))latin='Times New Roman'
@@ -375,8 +412,10 @@ async function clipboardHtml(html,latin=cfg.latin){
   paint(p,style.includes('margin-top:')?style:style+'margin:0;')
   p.append(...cell.childNodes);cell.append(p)
  }
- if(!html.includes('<math'))return t.innerHTML
+ wordParagraphs(root)
+ if(!root.querySelector('math'))return t.innerHTML
  const branches=await officeBranches(root,latin)
+ cleanWordMath(root)
  let index=0
  return t.innerHTML.replace(/<math\b[^>]*>.*?<\/math>/gs,original=>{
   const body=branches[index++]

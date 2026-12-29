@@ -9,6 +9,7 @@
 </div>
 <div class="editor"><div id="mirror" aria-hidden="true"></div><textarea id="source" spellcheck="false" wrap="soft" aria-label="Markdown 输入"></textarea></div>
 <footer><button id="clear">清空</button><button id="paste">粘贴</button><span class="grow"></span><button id="convert" class="primary">转换并复制</button></footer></article>
+<div id="splitter" role="separator" aria-label="调整输入区与转换结果宽度" aria-controls="source preview" aria-orientation="vertical" aria-valuenow="40" tabindex="0" title="左右拖动调整宽度，双击恢复默认布局"></div>
 <div id="locator" role="group" aria-label="双向定位">
 <button id="toPreview" aria-label="定位到预览" title="从左侧光标定位到右侧预览" disabled><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h14m-6-6 6 6-6 6"/></svg></button>
 <button id="toSource" aria-label="定位到原文" title="定位到左侧原文，也可双击右侧内容" disabled><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M17 10H3m6-6-6 6 6 6"/></svg></button>
@@ -40,4 +41,4 @@
 <dialog id="choices"><h3 id="choiceTitle"></h3><div id="choiceList"></div><footer><span class="grow"></span><button id="closeChoice">关闭</button></footer></dialog>
 <dialog id="fontDialog"><h3>其他字号</h3><form method="dialog"><label>自定义字号 / 磅　<input required id="pointSize" type="number" min="5" max="42" step="0.5"></label><footer><span class="grow"></span><button type="button" id="cancelSize">取消</button><button value="apply" class="primary">确定</button></footer></form></dialog>
 <div id="toast" role="status" hidden></div>
-<script src="options.js"></script><script src="document.js"></script><script src="format.js"></script><script src="app.js"></script><script src="templates.js"></script><script src="word-import.js"></script><script src="word-template.js"></script><script src="editor-tools.js"></script><script src="zoom.js"></script><script src="locate.js"></script><script src="verify.js"></script></body></html>
+<script src="options.js"></script><script src="document.js"></script><script src="format.js"></script><script src="app.js"></script><script src="templates.js"></script><script src="word-import.js"></script><script src="word-template.js"></script><script src="editor-tools.js"></script><script src="zoom.js"></script><script src="locate.js"></script><script src="splitter.js"></script><script src="verify.js"></script></body></html>

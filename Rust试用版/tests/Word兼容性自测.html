@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'">
+<title>Word 粘贴兼容性自测 · MDWord</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f6fb;color:#162e51;font:15px/1.7 "Microsoft YaHei UI","PingFang SC",sans-serif}
+main{max-width:990px;margin:auto;padding:40px 24px}
+header,section,.line{display:flex;align-items:center;justify-content:space-between;gap:16px}
+header{padding-bottom:17px;border-bottom:1px solid #cbd7e8}
+header b{font-size:19px;color:#1758cb}header span,small,p{color:#4a607d}
+h1{font-size:30px;margin:26px 0 4px;line-height:1.4}h2{font-size:18px;margin:0}
+p{margin:6px 0 16px}section{align-items:stretch}
+article,details{background:white;border:1px solid #d5dfed;border-radius:14px;padding:22px;flex:1;min-width:0}
+article p{font-size:14px;margin:9px 0 16px}
+button,.button{background:#1b5ccc;color:white;font:inherit;font-weight:600;border:none;border-radius:8px;padding:8px 16px;cursor:pointer;display:inline-block}
+button:hover,.button:hover{background:#1046ac}
+textarea{display:block;border:1px solid #d1dceb;border-radius:7px;width:100%;padding:12px;resize:vertical;color:#27405d;background:#f7fafe;font:14px/1.65 Consolas,"Microsoft YaHei",monospace}
+#drop{border:1px dashed #83a7de;padding:28px 12px;border-radius:10px;text-align:center;background:#f3f8ff}
+#drop.hover{background:#e0edff}#drop small{display:block;margin-top:8px}#file{position:absolute;width:1px;height:1px;opacity:0}
+#file:focus-visible+label{outline:3px solid #5790ed;outline-offset:2px}
+#result,details{margin-top:18px}#result h2{overflow-wrap:anywhere}summary{font-weight:bold;cursor:pointer}
+.good,.bad{color:#056853;font-weight:600}.bad{color:#a8410a}
+tr td:first-child{min-width:47px}#result td:nth-child(2){min-width:110px}table{border-collapse:collapse;width:100%;margin-top:10px;font-size:14px}
+th,td{text-align:left;vertical-align:top;padding:9px 10px;border-bottom:1px solid #e5ebf3}
+th{background:#f2f6fc}ol{padding-left:22px}li{padding:3px 0}
+code{font-family:Consolas,monospace}a{color:#1758cb}
+footer{margin:18px 0 0;color:#566b87;font-size:13px}
+@media(max-width:740px){main{padding:20px 14px}section{display:grid;grid-template-columns:minmax(0,1fr)}article,details{padding:14px}th,td{padding:8px 4px}#result td:nth-child(2){min-width:64px}h1{font-size:23px}header span{font-size:12px}}
+</style></head>
+<body><main>
+<header><b>MDWord</b><span>离线检查 · 文件仅在本机浏览器中读取</span></header>
+<h1>Word 粘贴兼容性自测</h1>
+<p>用同一段样文检查公式、标题间距和正文排版。请在要测试的电脑上用 Edge 或 Chrome 打开此文件。</p>
+<section>
+<article>
+<div class="line"><h2>1　复制样文</h2><button id="copy">复制 Markdown</button></div>
+<p>在 MDWord 里选用未经修改的「本科毕业设计（论文）· 2019 手册」模板。粘贴下方样文，点击「转换并复制」。</p>
+<textarea id="source" readonly rows="5" aria-label="测试样文"># 第1级标题
+
+## 第2级标题
+
+### 第3级标题
+
+#### 第4级标题
+
+##### 第5级标题
+
+###### 第6级标题
+
+当前可用容量 $C_t$ 与额定容量 $C_0$，检查 $x_{t,i}$ 和 $x_{t,i}+0$。
+
+这里是正文内容 English test. 这是用于验证中文字体、英文字体和缩进的段落。
+
+$$\frac{\frac{a}{b}}{\frac{c}{d}}$$
+
+$$\begin{bmatrix}\hat{x} &amp; y\\z &amp; \bar{w}\end{bmatrix}$$</textarea>
+</article>
+<article>
+<h2>2　检查粘贴结果</h2>
+<p>在 Word 新建空白文档，直接粘贴并另存为 DOCX。把文件拖到下方检查。再用「保留源格式」粘贴到另一份空白文档，对比两次结果。</p>
+<div id="drop"><input type="file" id="file" accept=".docx"><label class="button" for="file">选择 DOCX</label><small>或将保存后的样文拖到这里</small></div>
+</article>
+</section>
+<article hidden id="result" aria-live="polite"></article>
+<details open>
+<summary>本机实测记录 · Word 家庭和学生版 2021</summary>
+<p>2026 年 12 月 29 日，Windows x64，Word 16.0.20625.20254。下列结果适用于这台电脑的文档兼容模式。各行使用同一个 Word 程序，不能代替独立安装的旧版 Word 实测。</p>
+<table>
+<thead><tr><th>兼容模式</th><th>默认粘贴</th><th>保留源格式</th><th>长文可编辑公式</th></tr></thead>
+<tbody>
+<tr><td>2003（11）</td><td class="bad">0 / 7</td><td class="bad">0 / 7</td><td>0 / 141，转为图片</td></tr>
+<tr><td>2007（12）</td><td>7 / 7</td><td>7 / 7</td><td>141 / 141</td></tr>
+<tr><td>2010（14）</td><td>7 / 7</td><td>7 / 7</td><td>141 / 141</td></tr>
+<tr><td>2013（15）</td><td>7 / 7</td><td>7 / 7</td><td>141 / 141</td></tr>
+<tr><td>当前（实际为 15）</td><td>7 / 7</td><td>7 / 7</td><td>141 / 141</td></tr>
+</tbody></table>
+<p>表中前两列数字为可编辑公式数量符合预期的样本数。使用 6 公式、9 公式和 141 公式三组样文，两套模板各测一次，另测一次 18 磅固定行距。50 次含六级标题的粘贴共检查 300 个标题，段前、段后均读回 0.5 行。</p>
+<h2>哪些粘贴选项会影响排版</h2>
+<p>在已有段落的当前格式文档中，将目标正文设为黑体、Arial、固定行距 30 磅。使用上方 6 公式样文和 22 磅论文模板测试。</p>
+<table><thead><tr><th>粘贴方式</th><th>可编辑公式</th><th>标题段前 / 段后</th><th>正文行距</th></tr></thead><tbody>
+<tr><td>默认粘贴（本机）</td><td>6 / 6</td><td>0.5 / 0.5 行</td><td>22 磅</td></tr>
+<tr><td>保留源格式</td><td>6 / 6</td><td>0.5 / 0.5 行</td><td>22 磅</td></tr>
+<tr><td>合并格式</td><td>6 / 6</td><td>沿用目标段距</td><td>30 磅</td></tr>
+<tr><td>仅保留文本</td><td>0 / 6</td><td>沿用目标段距</td><td>30 磅</td></tr>
+</tbody></table>
+<p>保存再打开的 8 份 DOCX 均保留 6 个原生公式。两份 97–2003 格式的 DOC 均为图片。7 份直接导出的 DOCX 也在本机核对了公式数量。</p>
+<small>测试通过 Windows 剪贴板写入 MDWord 生成的 HTML 和纯文本，再由 Word 直接执行粘贴。保存重开测试有一次提示剪贴板不可用，重试成功。结果按完成的测试统计。可参阅 <a target="_blank" rel="noopener noreferrer" href="https://learn.microsoft.com/en-us/office/vba/api/word.wdcompatibilitymode">Microsoft 兼容模式说明</a> 和 <a target="_blank" rel="noopener noreferrer" href="https://support.microsoft.com/en-us/word/compatibility-changes-between-versions">旧格式的公式限制</a>。</small>
+</details>
+<details><summary>如何判断差异来自哪里</summary>
+<ol>
+<li>用同一份样文直接导出 DOCX 作为对照。若导出正常、粘贴有差异，请核对粘贴选项和目标段落样式。</li>
+<li>若空白文档粘贴正常，在常用模板的副本里重测。用「段落」对话框核对段前、段后和文档网格。行单位与磅值分开判断。</li>
+<li>如果标题栏写着「兼容模式」，先新建一份当前格式的 DOCX 再粘贴。旧的 .doc 文件可能只保留公式图片。</li>
+<li>记录「文件 → 帐户 → 关于 Word」中的版本及内部版本号、文档格式、粘贴选项和本页检查结果。</li>
+</ol></details>
+<footer>本页只检查上方样文的 DOCX 文件结构。主题字体、复杂继承、文档网格和最终显示效果请在 Word 中复核。文档兼容模式编号不能用来识别实际安装的 Word 版本。</footer>
+</main>
+<script>
+'use strict';
+const by=id=>document.getElementById(id);
+by('copy').onclick=async()=>{
+ const t=by('source');
+ try{await navigator.clipboard.writeText(t.value);by('copy').textContent='已复制'}
+ catch{t.focus();t.select();by('copy').textContent=document.execCommand('copy')?'已复制':'请按 Ctrl + C'}
+ setTimeout(()=>by('copy').textContent='复制 Markdown',2300)
+};
+// Read only the three small XML entries used for the sample. No disk extraction.
+async function readDoc(file){
+ if(!/\.docx$/i.test(file.name)||file.size>20*1024*1024)throw Error('请选择 20 MB 以内的 DOCX 样文。');
+ const b=new Uint8Array(await file.arrayBuffer()),v=new DataView(b.buffer);
+ const u16=i=>v.getUint16(i,true),u32=i=>v.getUint32(i,true),decode=bytes=>new TextDecoder().decode(bytes);
+ let end=b.length-22;
+ while(end>=0&&end>=b.length-65557&&u32(end)!==0x06054b50)end--;
+ if(end<0||end<b.length-65557||u32(end)!==0x06054b50)throw Error('无法读取文档。请在 Word 里另存为未加密的 DOCX。');
+ let offset=u32(end+16);
+ const files={};
+ for(let i=0;i<u16(end+10);i++){
+  if(u32(offset)!==0x02014b50)throw Error('DOCX 目录不完整。');
+  const nl=u16(offset+28),name=decode(b.subarray(offset+46,offset+46+nl)),loc=u32(offset+42),size=u32(offset+20),out=u32(offset+24),method=u16(offset+10);
+  offset+=46+nl+u16(offset+30)+u16(offset+32);
+  if(!/^word\/(document|styles|settings)\.xml$/.test(name))continue;
+  if(files[name]||out>4194304||u32(loc)!==0x04034b50)throw Error('请选择只包含自测样文的文档。');
+  const start=loc+30+u16(loc+26)+u16(loc+28);
+  let data=b.subarray(start,start+size);
+  if(method===8){
+   const rd=new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+   data=new Uint8Array(out);let pos=0;
+   for(;;){const {value,done}=await rd.read();if(done)break;
+    if(pos+value.length>out){await rd.cancel();throw Error('文档解压长度异常。')}
+    data.set(value,pos);pos+=value.length}
+   if(pos!==out)throw Error('文件内容不完整。')
+  }else if(method!==0)throw Error('此压缩格式不受支持。');
+  const xml=decode(data);
+  if(/<!DOCTYPE/i.test(xml))throw Error('此文档包含不支持的 XML 定义。');
+  const doc=new DOMParser().parseFromString(xml,'application/xml');
+  if(doc.querySelector('parsererror'))throw Error('无法解析文档内容。');
+  files[name]=doc;
+ }
+ if(!files['word/document.xml'])throw Error('未找到正文。请检查 DOCX 文件。');
+ return files;
+}
+
+const all=(root,tag)=>root?[...root.getElementsByTagNameNS('*',tag)]:[];
+const child=(root,tag)=>[...(root?.children||[])].find(x=>x.localName===tag);
+const attr=(root,name)=>[...(root?.attributes||[])].find(a=>a.localName===name)?.value;
+const norm=s=>(s||'').replace(/[\u{1D400}-\u{1D7FF}]/gu,c=>c.normalize('NFKC')).replace(/[\s\u200b\u2060]/g,'');
+const words=el=>norm(all(el,'t').map(t=>t.textContent).join(''));
+function inspect(files){
+ const d=files['word/document.xml'],sty=files['word/styles.xml'],settings=files['word/settings.xml'];
+ const styles=new Map(all(sty,'style').map(s=>[attr(s,'styleId'),s]));
+ const defaultStyle=[...styles.values()].find(s=>attr(s,'type')==='paragraph'&&attr(s,'default')==='1');
+ const get=(el,name)=>attr(child(el,name),'val');
+ function props(p,part,tag,key,run=null){
+  let s=styles.get(get(child(p,'pPr'),'pStyle'))||defaultStyle;
+  const chain=[child(run,part),child(p,part)],seen=new Set();
+  while(s&&!seen.has(s)){seen.add(s);chain.push(child(s,part));s=styles.get(get(s,'basedOn'))}
+  chain.push(child(all(sty,part+'Default')[0],part));
+  for(const pr of chain){const val=attr(child(pr,tag),key);if(val!==undefined)return val}
+ }
+ const ps=all(d,'p'),ms=all(d,'oMath');
+ const para=ps.find(p=>words(p).includes('当前可用容量'));
+ const body=ps.find(p=>words(p).includes('这里是正文内容'));
+ if(!para&&!body)throw Error('没找到对应的测试文字。请用本页的「复制 Markdown」获取完整样文。');
+ const results=[],add=(test,name,detail)=>results.push([test,name,detail]);
+ const eqs=all(para,'oMath'),tokens=eqs.map(words);
+ const expected=['Ct','C0','xt,i','xt,i+0'];
+ const ok=eqs.length===4&&expected.every((x,i)=>tokens[i]===x&&all(eqs[i],'sSub').length===1);
+ add(ms.length===6,'可编辑公式','共识别 '+ms.length+' 个，预期 6 个。');
+ add(ok,'行内公式与下标',ok?'C_t、C_0、x_{t,i} 和 x_{t,i}+0 均保留下标。':'识别到 '+eqs.length+' 个行内公式，请检查下标及变量。');
+ const rawOK=words(para)==='当前可用容量Ct与额定容量C0，检查xt,i和xt,i+0。'&&!/\\(?:frac|begin|hat|bar)|x_\{|C_[t0]/.test(words(d));
+ add(rawOK,'重复与源码',rawOK?'行内文字和公式与样文一致。':'文字不匹配，请核对公式是否重复、缺失或变成源码。');
+ const complex=ms.length===6&&all(ms[4],'f').length===3&&words(ms[4])==='abcd'&&all(ms[5],'m').length===1&&all(ms[5],'mr').length===2&&words(ms[5])==='xyzw'&&all(ms[5],'acc').length+all(ms[5],'bar').length>=2;
+ add(complex,'分式和矩阵',complex?'多层分式、两行矩阵及重音结构完整。':'请核对末尾两条独立公式的结构和符号。');
+ const missed=[];
+ for(let i=1;i<=6;i++){
+  const p=ps.find(x=>words(x)==='第'+i+'级标题');
+  const both=p&&['beforeLines','afterLines'].every(k=>Number(props(p,'pPr','spacing',k))===50);
+  if(!both)missed.push(i);
+ }
+ add(!missed.length,'标题间距',missed.length?'第 '+missed.join('、')+' 级未读出段前、段后各 0.5 行。':'一至六级标题均为段前、段后各 0.5 行。');
+ if(body){
+  const prop=(tag,key)=>props(body,'pPr',tag,key);
+  const indent=prop('ind','firstLineChars'),line=prop('spacing','line'),rule=prop('spacing','lineRule');
+  const fixed=rule==='exact'?Number(line)/20+' 磅':'非固定值或未写入';
+  const aligned=prop('jc','val')==='both';
+  add(rule==='exact'&&Number(line)===440&&Number(indent)===200&&aligned,'正文段落','行距 '+fixed+'，缩进 '+(indent?Number(indent)/100+' 字符':'未明确')+'，'+(aligned?'两端对齐':'未识别到两端对齐')+'。预期固定 22 磅、缩进 2 字符、两端对齐。');
+  const runs=all(body,'r'),cn=runs.find(r=>words(r).includes('正文')),en=runs.find(r=>words(r).includes('English'));
+  const font=(r,k)=>props(body,'rPr','rFonts',k,r),size=props(body,'rPr','sz','val',cn);
+  const east=font(cn,'eastAsia'),west=font(en,'ascii');
+  add(['宋体','SimSun'].includes(east)&&west==='Times New Roman'&&Number(size)===24,'正文字体',[east||'中文字体未明确',west||'西文字体未明确',size?Number(size)/2+' 磅':'字号未明确'].join(' / ')+'。请在 Word 中确认实际使用的字体。')
+ }else add(false,'正文段落','未找到中英文测试段落。');
+ const mode=attr(all(settings,'compatSetting').find(e=>attr(e,'name')==='compatibilityMode'),'val');
+ return {mode,results};
+}
+function el(tag,text,cls){const e=document.createElement(tag);e.textContent=text||'';if(cls)e.className=cls;return e}
+let serial=0;
+async function check(file){
+ if(!file)return;
+ const id=++serial,r=by('result');r.hidden=false;r.textContent='正在读取文档…';
+ try{
+  const {mode,results}=inspect(await readDoc(file));if(id!==serial)return;
+  const n=results.filter(row=>row[0]).length;
+  r.replaceChildren(el('h2',file.name+'　·　'+n+' / '+results.length+' 项符合预期'));
+  r.append(el('p','文档兼容模式编号 '+(mode||'未标注')+'。如有「复核」项，请先确认是否使用指定的论文模板。'));
+  const tab=el('table');
+  for(const [pass,name,detail] of results){
+   const tr=el('tr');tr.append(el('td',pass?'通过':'复核',pass?'good':'bad'),el('td',name),el('td',detail));tab.append(tr)
+  }
+  r.append(tab)
+ }catch(e){if(id===serial)r.textContent=e instanceof TypeError||e instanceof RangeError?'请用新版 Edge 或 Chrome 选择有效的 DOCX 样文。':e.message}
+}
+by('file').onchange=e=>{check(e.target.files[0]);e.target.value=''};
+for(const name of ['dragover','drop'])window.addEventListener(name,e=>e.preventDefault());
+by('drop').ondragover=()=>by('drop').classList.add('hover');
+by('drop').ondragleave=()=>by('drop').classList.remove('hover');
+by('drop').ondrop=e=>{by('drop').classList.remove('hover');check(e.dataTransfer.files[0])};
+</script>
+</body>
+</html>

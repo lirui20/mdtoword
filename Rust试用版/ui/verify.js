@@ -27,6 +27,22 @@ async function runTests(info){
  assert(result.includes('首次转换')&&result.includes('<math'),'启动转换失败')
  assert(info.dir.replaceAll('\\','/').includes('/MDWordRust-Data/temp/mdw_rs_'),'临时目录未跟随程序')
  })
+ await test('分隔栏调整、宽度限制、切换批量页和双击复位',()=>{
+  const bar=by('splitter'),input=by('workspace').firstElementChild,preview=by('preview')
+  const left=input.offsetWidth,right=preview.offsetWidth
+  set('保留光标位置');src.setSelectionRange(2,4)
+  try{
+   assert(bar.offsetHeight===input.offsetHeight&&bar.offsetWidth>0)
+   key(bar,'ArrowRight')
+   assert(input.offsetWidth>left&&preview.offsetWidth<right)
+   key(bar,'Home');assert(input.offsetWidth===302)
+   key(bar,'End');assert(preview.offsetWidth===390)
+   showTab(true);assert(!bar.offsetWidth&&!by('locator').offsetWidth)
+   showTab(false);assert(preview.offsetWidth===390)
+   dbl(bar);assert(input.offsetWidth===left&&preview.offsetWidth===right)
+   assert(src.selectionStart===2&&src.selectionEnd===4&&by('locator').offsetWidth>0)
+  }finally{showTab(false);dbl(bar);set('')}
+ })
  await test('左侧批量粘贴、选区替换和撤销重做',async()=>{
  const old='前文和后文',plain='标题\r\n$$x=1$$\r\n正文',expected='前文标题\n$$x=1$$\n正文后文'
  set(old);src.focus();src.setSelectionRange(2,3)
@@ -190,7 +206,26 @@ async function runTests(info){
    const html=await clipboardHtml(formatted(raw,c))
    assert(html.split('mso-para-margin-top:'+c.headingBefore+'gd;').length===7)
    assert(html.split('mso-para-margin-bottom:'+c.headingAfter+'gd;').length===7)
+   assert((html.match(/margin-top:[\d.]+pt;mso-para-margin-top:[\d.]+gd;/g)||[]).length===6)
+   assert(!html.includes('mso-margin-bottom-alt:'))
   }
+ })
+ await test('剪贴板无数字公式、数字公式和单独复制均提供原生公式',async()=>{
+  const raw=String.raw`变量 $x_{t,i}$、$x_{t,i}+0$、$a$、$\frac{\alpha}{\beta}$、$\sqrt{x+y}$、$\overline{x}$。
+
+$$\sum_{k\in S} x_k = y$$`
+  const page=formatted(await api('convert',build(raw,'html').args),cfg)
+  const html=await clipboardHtml(page)
+  const native=html.match(/<m:oMath>.*?<\/m:oMath>/gs)||[]
+  assert(native.length===7&&native[0].includes('<m:sSub>')&&native[3].includes('<m:f>')&&native[6].includes('<m:nary>'),'原生公式数 '+native.length)
+  assert(!native[0].includes('>0<')&&native[1].includes('>0<')&&!native[0].includes('\u200b'))
+  assert(!/<mn\b[^>]*>\u200b/.test(html))
+  assert(page.includes('<annotation')&&!/<annotation|<semantics|x_\{t,i\}/.test(html))
+  assert((html.match(/<math\b/g)||[]).length===7&&html.includes('mso-ascii-font-family:'))
+  const first=page.match(/<math\b.*?<\/math>/s)[0]
+  assert((await clipboardHtml(first)).includes(native[0]))
+  const fallback=await clipboardHtml('<math><semantics><mover><mi>x</mi><mo>^</mo></mover><annotation>hidden source</annotation></semantics></math>')
+  assert(fallback.includes('<mover>')&&!fallback.includes('hidden source'))
  })
  await test('表题行内公式、两张表的归属、手写图题和代码保护',()=>{
  const title='### 表 2 不同检测算法在多工况下的性能对比（$P_{\\mathrm{fa}} = 10^{-5},\\; N_{\\mathrm{ref}} = 24$）'
@@ -246,7 +281,8 @@ $$a=1\quad b=2\qquad c=\frac{3}{4}$$`
  const again=await clipboardHtml(page)
  assert(rich===again,'重复复制内容发生变化')
  const alternate=await clipboardHtml(formatted(await api('convert',build(sample,'html').args),{...options,latin:'Arial'}))
- assert(alternate.includes("mso-ascii-font-family:'Arial'")&&!alternate.includes("mso-ascii-font-family:'Times New Roman'"),'缓存未隔离字体')
+ const altEquations=alternate.match(/<m:oMath>.*?<\/m:oMath>/gs)||[]
+ assert(altEquations.length===8&&altEquations.every(eq=>eq.includes("mso-ascii-font-family:'Arial'")&&!eq.includes("mso-ascii-font-family:'Times New Roman'")),'缓存未隔离字体')
  })
  await test('剪贴板链接、图片尺寸和预览安全',async()=>{
  const page=formatted('<script>bad()</script><a href="https://example.com/">链接</a><a href="javascript:test()">危险</a><figure><img src="https://example.com/s.png" style="width:60pt" onerror="bad()" alt="图"><figcaption>图题</figcaption></figure>',cfg)
@@ -428,6 +464,7 @@ $$a=1\quad b=2\qquad c=\frac{3}{4}$$`
   assert(info.sections===2&&c.top===2.54&&c.left===3.175&&c.gutter===.254)
   assert(c.captionStyles[0].size===10.5&&c.captionStyles[1].size===13)
   assert(c.table==='普通网格'&&c.tableStyles[0].bold&&c.tableStyles[0].fill==='#D3E1FF'&&!c.tableStyles[1].bold)
+  assert(checkedTableLines(c.tableLines).outer.color==='auto')
   const blank=detectWordLayout({...parts,styles:null})
   assert(blank.table.kind==='无边框')
  })
@@ -605,7 +642,7 @@ $$a=1\quad b=2\qquad c=\frac{3}{4}$$`
   const doc=await api('convert',{...build(item.md,'docx').args,...advanced,dst:dir+caseIndex+'.docx',overwrite:true})
   await api('fixture',{caseIndex,exported:doc,prepared:source.meta.text,page,html})
   if(item.name.includes('雷达全文')){
-   assert((html.match(/<m:oMath>/g)||[]).length===93,'全文含数字公式未完全转换')
+   assert((html.match(/<m:oMath>/g)||[]).length===141&&!html.includes('<annotation'),'全文原生公式未完全转换')
    await run('convert')
    assert(all('math',activeFrame.contentDocument).length===141&&all('caption',activeFrame.contentDocument).length===2,'全文公式和题注')
    report.times[item.name+'页数']=all('.sheet',activeFrame.contentDocument).length

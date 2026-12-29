@@ -254,7 +254,7 @@ function readWordTable(table,{child,attr,val,yes,defs,resolve,base,normal,paragr
    const k=({start:'left',end:'right'})[side.localName]||side.localName
    const width=Number(attr(side,'sz'))/8,color=attr(side,'color')
    target[k]=['none','nil','0'].includes(attr(side))||width===0?false:{
-    width:width>=.25&&width<=12?width:.5,color:/^[a-f0-9]{6}$/i.test(color)?'#'+color:'#000000'
+    width:width>=.25&&width<=12?width:.5,color:/^[a-f0-9]{6}$/i.test(color)?'#'+color:'auto'
    }
   }
  }

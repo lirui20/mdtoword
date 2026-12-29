@@ -56,7 +56,8 @@ function checkedTableLines(value){
  const result={kind:value.kind}
  for(const key of ['outer','inside']){
   const line=value[key]
-  if(!Number.isFinite(line?.width)||line.width<.25||line.width>12||!validStyleField('color',line.color))return null
+  if(!Number.isFinite(line?.width)||line.width<.25||line.width>12||
+     (line.color!=='auto'&&!validStyleField('color',line.color)))return null
   result[key]={width:line.width,color:line.color}
  }
  return result

@@ -263,8 +263,6 @@ def check_math(py, rs, path, face):
             radical[:] = list(reversed(radical))
         tokens = [(t.text or '') for t in root.iter() if t.tag.rsplit('}',1)[-1] in ('mn','mi','mo','mtext')]
         digits = re.sub(r'\D', '', ''.join(tokens))
-        if not digits:
-            continue
         assert index in rs.office, (path, 'no Office Math', index)
         runs = re.findall(r'<m:r>(.*?)</m:r>', rs.office[index], re.S)
         actual = ''
