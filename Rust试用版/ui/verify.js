@@ -43,14 +43,17 @@ async function runTests(info){
    assert(src.selectionStart===2&&src.selectionEnd===4&&by('locator').offsetWidth>0)
   }finally{showTab(false);dbl(bar);set('')}
  })
- await test('插入菜单只切换模式，预览后再确认插入，修改后旧预览失效',async()=>{
+ await test('菜单立即转换并预览，插入必须另行确认，修改后旧预览失效',async()=>{
   const confirm=by('confirmInsert'),size=lastCopySize
   try{
-   set('第一版 $x$')
+   set('  ')
    await run('insertWord')
    assert(conversionMode==='word'&&!confirm.hidden&&confirm.disabled&&!wordPreview)
-   await run('convert')
-   assert(wordPreview&&q('math')&&!confirm.disabled&&lastCopySize===size)
+   set('第一版 $x$')
+   by('convertMore').click()
+   await run('insertWord')
+   assert(by('convertMenu').hidden&&wordPreview&&q('math')&&!confirm.disabled&&lastCopySize===size)
+   assert(!by('wordDialog').open&&statusBar.textContent.includes('尚未插入'))
    await run('convert')
    assert(wordPreview&&wordPreview.frame===activeFrame&&!confirm.disabled)
    set('第二版')
@@ -70,7 +73,7 @@ async function runTests(info){
   try{
    set('菜单复制测试')
    await run('insertWord')
-   assert(copySerial===before&&!wordPreview)
+   assert(copySerial===before&&wordPreview)
    by('convertMore').click()
    await run('copyChoice')
    assert(by('convertMenu').hidden&&by('confirmInsert').hidden&&conversionMode==='copy')
@@ -99,7 +102,7 @@ async function runTests(info){
    key(by('insertWord'),'Escape');assert(by('convertMenu').hidden)
    set('正文 $x_{t,i}$')
    const size=lastCopySize
-   await run('insertWord');await run('convert')
+   await run('insertWord')
    const first=insertIntoWord(mock)
    await wait(()=>by('wordDialog').open)
    assert(calls.length===0&&all('#wordList input').length===1)
@@ -140,7 +143,7 @@ async function runTests(info){
   }
   try{
    set('光标跟随 $C_t$')
-   await run('insertWord');await run('convert')
+   await run('insertWord')
    const first=insertIntoWord(mock)
    await wait(()=>by('wordDialog').open)
    all('#wordList input')[1].click();by('wordConfirm').click();await first

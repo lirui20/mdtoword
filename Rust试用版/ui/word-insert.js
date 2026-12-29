@@ -208,15 +208,14 @@ function initConvertMenu(testing){
   if(open)by(conversionMode==='word'?'copyChoice':'insertWord').focus()
  }
  more.onclick=()=>toggle(menu.hidden)
- by('copyChoice').onclick=()=>{
-  toggle(false);rememberConversion('copy')
+ function chooseConversion(mode){
+  toggle(false);rememberConversion(mode)
+  if(mode==='word')showTab(false)
   if(!src.value.trim()){statusBar.textContent='请先输入 Markdown';return}
   return by('convert').onclick()
  }
- by('insertWord').onclick=()=>{
-  toggle(false);rememberConversion('word');showTab(false)
-  statusBar.textContent=currentWordPreview()?'预览就绪 · 尚未插入':'请先转换并预览，再确认插入'
- }
+ by('copyChoice').onclick=()=>chooseConversion('copy')
+ by('insertWord').onclick=()=>chooseConversion('word')
  by('switchWord').onclick=by('wordDestination').onclick=()=>{
   toggle(false);return insertIntoWord(api,true)
  }
