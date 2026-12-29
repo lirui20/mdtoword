@@ -542,8 +542,21 @@ pub fn convert(a: &V) -> Res<V> {
         .arg(input.path());
     run(&mut cmd, text, 120)?;
     let dst = PathBuf::from(s(a, "dst"));
+    let target = (mode == "word-fragment").then_some(&a["fragment"]);
+    let mut inline = false;
     stage(&dst, on(a, "overwrite"), |tmp| {
-        crate::word::layout(input.path(), tmp, cfg, custom.is_empty() && !has_reference)
+        inline = crate::word::layout(
+            input.path(),
+            tmp,
+            cfg,
+            custom.is_empty() && !has_reference,
+            target,
+        )?;
+        Ok(())
     })?;
-    Ok(json!(dst))
+    Ok(if target.is_some() {
+        json!(inline)
+    } else {
+        json!(dst)
+    })
 }

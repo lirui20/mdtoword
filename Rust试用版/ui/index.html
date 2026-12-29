@@ -8,14 +8,23 @@
  <div><label><input type="checkbox" id="matchCase">区分大小写</label><small id="replaceStatus" role="status"></small></div>
 </div>
 <div class="editor"><div id="mirror" aria-hidden="true"></div><textarea id="source" spellcheck="false" wrap="soft" aria-label="Markdown 输入"></textarea></div>
-<footer><button id="clear">清空</button><button id="paste">粘贴</button><span class="grow"></span><button id="convert" class="primary">转换并复制</button></footer></article>
+<footer id="sourceFooter"><button id="clear">清空</button><button id="paste">粘贴</button><span class="grow" id="sourceSpace"></span>
+<button id="wordDestination" class="grow" title="切换 Word 文档" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 2h8l4 4v12H4zM11 2v5h5M7 10h6M7 13h5"/></svg><span></span></button>
+<div id="convertActions">
+<button id="convert" class="primary">转换并复制</button>
+<button id="convertMore" class="primary" aria-label="更多转换方式" title="更多转换方式" aria-expanded="false" aria-controls="convertMenu" aria-haspopup="menu"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 6 5 5 5-5"/></svg></button>
+<div id="convertMenu" role="menu" aria-label="转换方式" hidden>
+<button id="copyChoice" role="menuitemradio" aria-checked="true"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M4 13H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v1"/></svg>转换并复制</button>
+<button id="insertWord" role="menuitemradio" aria-checked="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8 2H3v16h13v-6M12 2v7m-3.5-3.5h7M6 11h5m-5 3h7"/></svg>转换并插入 Word</button>
+<button id="switchWord" role="menuitem"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h14m-4-4 4 4-4 4M17 14H3m4 4-4-4 4-4"/></svg>切换 Word 文档…</button>
+</div></div></footer></article>
 <div id="splitter" role="separator" aria-label="调整输入区与转换结果宽度" aria-controls="source preview" aria-orientation="vertical" aria-valuenow="40" tabindex="0" title="左右拖动调整宽度，双击恢复默认布局"></div>
 <div id="locator" role="group" aria-label="双向定位">
 <button id="toPreview" aria-label="定位到预览" title="从左侧光标定位到右侧预览" disabled><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h14m-6-6 6 6-6 6"/></svg></button>
 <button id="toSource" aria-label="定位到原文" title="定位到左侧原文，也可双击右侧内容" disabled><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M17 10H3m6-6-6 6 6 6"/></svg></button>
 </div>
 <article id="preview"><header><b>转换结果</b><small id="status" class="grow"></small><select id="outputFiles" hidden></select><button class="zoom" id="previewZoom" title="Ctrl + 滚轮缩放预览，点击或按 Ctrl + 0 恢复自动适配" hidden>100%</button><button id="edit">双向编辑</button></header>
-<div id="viewer"><div id="empty"><strong>等待转换</strong>在左侧粘贴 Markdown，点击“转换并复制”后查看排版。</div></div>
+<div id="viewer"><div id="empty"><strong>等待转换</strong>在左侧粘贴 Markdown，点击下方的转换按钮。</div></div>
 <footer><button id="prev" disabled>〈</button><small id="pages" class="grow">A4 快速预览</small><button id="next" disabled>〉</button>
 <button id="wordCount" disabled title="转换后查看字数统计" aria-haspopup="dialog" aria-controls="counts">字数 <b>—</b> · 字符 <b>—</b></button>
 <button class="primary" id="export" disabled>导出 Word</button></footer></article>
@@ -38,7 +47,11 @@
 <button id="renamePreset">重命名</button><button id="deletePreset">删除</button><button id="importPreset" title="导入 JSON 模板">导入 JSON</button><button id="exportPreset" title="导出 JSON 模板">导出</button></div><div class="tabs" id="groups"></div><div id="form"></div><footer><button id="restore">恢复默认</button><span class="grow"></span><button id="dismiss">取消</button><button id="apply" class="primary">应用并保存</button></footer></dialog>
 <dialog id="presetDialog" aria-labelledby="presetTitle" aria-describedby="presetInfo"><form><h3 id="presetTitle"></h3><input id="presetName" type="text" maxlength="40" aria-label="模板名称" placeholder="输入模板名称"><div id="wordSummary" hidden></div><p id="presetInfo"></p><footer><span class="grow"></span><button id="presetCancel" type="button">取消</button><button id="presetConfirm" class="primary">确定</button></footer></form></dialog>
 <dialog id="counts" aria-labelledby="countTitle"><h3 id="countTitle">字数统计</h3><table><thead><tr><th>统计项</th><th>全文</th><th>预览选区</th></tr></thead><tbody id="countRows"></tbody></table><p>按转换结果统计。底部字符数不计空格，选中右侧正文可查看选区统计。公式和自动编号的统计可能与 Word 略有差异。</p><footer><span class="grow"></span><button id="closeCounts" class="primary">关闭</button></footer></dialog>
+<dialog id="wordDialog" aria-labelledby="wordTitle" aria-describedby="wordHelp">
+<h3 id="wordTitle">选择 Word 文档</h3><p id="wordHelp"></p>
+<div id="wordList" role="radiogroup" aria-label="已打开的 Word 文档"></div>
+<footer><button id="wordRefresh">刷新列表</button><span class="grow"></span><button id="wordCancel">取消</button><button id="wordConfirm" class="primary" disabled>插入到光标处</button></footer></dialog>
 <dialog id="choices"><h3 id="choiceTitle"></h3><div id="choiceList"></div><footer><span class="grow"></span><button id="closeChoice">关闭</button></footer></dialog>
 <dialog id="fontDialog"><h3>其他字号</h3><form method="dialog"><label>自定义字号 / 磅　<input required id="pointSize" type="number" min="5" max="42" step="0.5"></label><footer><span class="grow"></span><button type="button" id="cancelSize">取消</button><button value="apply" class="primary">确定</button></footer></form></dialog>
 <div id="toast" role="status" hidden></div>
-<script src="options.js"></script><script src="document.js"></script><script src="format.js"></script><script src="app.js"></script><script src="templates.js"></script><script src="word-import.js"></script><script src="word-template.js"></script><script src="editor-tools.js"></script><script src="zoom.js"></script><script src="locate.js"></script><script src="splitter.js"></script><script src="verify.js"></script></body></html>
+<script src="options.js"></script><script src="document.js"></script><script src="format.js"></script><script src="app.js"></script><script src="templates.js"></script><script src="word-import.js"></script><script src="word-template.js"></script><script src="editor-tools.js"></script><script src="zoom.js"></script><script src="locate.js"></script><script src="splitter.js"></script><script src="word-insert.js"></script><script src="verify.js"></script></body></html>

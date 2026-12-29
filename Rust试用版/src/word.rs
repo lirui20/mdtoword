@@ -1116,7 +1116,118 @@ fn xml(x: &X) -> String {
     x.dump(&mut data);
     data
 }
-pub fn layout(input: &Path, output: &Path, c: &V, default: bool) -> Res<()> {
+// Word's InsertFile resolves built-in styles against the destination. Carry
+// paragraph and character formatting on the fragment, leaving those styles alone.
+fn direct_format(root: &mut X, styles: &X) {
+    let defs: HashMap<_, _> = styles
+        .kids
+        .iter()
+        .filter(|st| st.name == "w:style")
+        .map(|st| (st.attr("w:styleId"), st))
+        .collect();
+    root.each("w:p", &mut |p| {
+        let mut def = defs.get(p.style()).copied();
+        let mut seen = std::collections::HashSet::new();
+        let mut rp = X::new("w:rPr");
+        while let Some(st) = def {
+            if !seen.insert(st.attr("w:styleId")) {
+                break;
+            }
+            if let Some(src) = st.find("w:pPr") {
+                let pr = p.get("w:pPr");
+                for field in &src.kids {
+                    if matches!(
+                        field.name.as_str(),
+                        "w:spacing"
+                            | "w:ind"
+                            | "w:jc"
+                            | "w:keepNext"
+                            | "w:keepLines"
+                            | "w:contextualSpacing"
+                            | "w:outlineLvl"
+                    ) && pr.find(&field.name).is_none()
+                    {
+                        pr.kids.push(field.clone())
+                    }
+                }
+            }
+            if let Some(src) = st.find("w:rPr") {
+                for field in &src.kids {
+                    if rp.find(&field.name).is_none() {
+                        rp.kids.push(field.clone())
+                    }
+                }
+            }
+            def = st
+                .find("w:basedOn")
+                .and_then(|x| defs.get(x.attr("w:val")))
+                .copied();
+        }
+        p.each("w:r", &mut |r| {
+            if r.has("w:drawing") || r.has("w:rStyle") {
+                return;
+            }
+            let pr = r.get("w:rPr");
+            for field in &rp.kids {
+                if field.name == "w:rFonts" {
+                    let fonts = pr.get("w:rFonts");
+                    for (key, value) in &field.attrs {
+                        if fonts.attr(key).is_empty() {
+                            fonts.set(key, value);
+                        }
+                    }
+                } else if pr.find(&field.name).is_none() {
+                    pr.kids.push(field.clone())
+                }
+            }
+            move_first(pr, "w:rFonts");
+        });
+    });
+}
+
+fn fragment(doc: &mut X, styles: &mut X, target: &V) -> Res<bool> {
+    let body = doc.get("w:body");
+    body.drop("w:sectPr");
+    if !body.has("w:p") && !body.has("w:tbl") {
+        return Err("没有可插入的正文".into());
+    }
+    direct_format(body, styles);
+    // Word drops direct spacing when identical to a built-in style in the
+    // source, then resolves the style in the destination. Keep only the
+    // explicit spacing on the paragraphs in this temporary file.
+    for style in &mut styles.kids {
+        if style.attr("w:type") == "paragraph" {
+            if let Some(pr) = style.kids.iter_mut().find(|x| x.name == "w:pPr") {
+                for key in ["w:spacing","w:ind","w:jc","w:contextualSpacing"] {
+                    pr.drop(key);
+                }
+            }
+        }
+    }
+    if on(target, "inline") && body.kids.len() == 1 {
+        let p = &mut body.kids[0];
+        if p.name == "w:p"
+            && matches!(p.style(), "FirstParagraph" | "BodyText" | "Normal")
+            && !["w:numPr", "w:drawing", "m:oMathPara", "w:bookmarkStart"]
+                .iter()
+                .any(|key| p.has(key))
+        {
+            // A named range omits the trailing paragraph mark in the middle of a sentence.
+            let mut begin = X::new("w:bookmarkStart");
+            begin.set("w:name", "MDWordFragment").set("w:id", 0);
+            let mut end = X::new("w:bookmarkEnd");
+            end.set("w:id", 0);
+            p.kids.insert(usize::from(p.find("w:pPr").is_some()), begin);
+            p.kids.push(end);
+            return Ok(true);
+        }
+    }
+    if on(target, "left") {
+        body.kids.insert(0, X::new("w:p"))
+    }
+    Ok(false)
+}
+pub fn layout(input: &Path, output: &Path, c: &V, default: bool, target: Option<&V>) -> Res<bool> {
     let mut z = ZipArchive::new(File::open(input).map_err(err)?).map_err(err)?;
     let mut dest = ZipWriter::new(File::create(output).map_err(err)?);
     let mut part = |name: &str| -> Res<X> {
@@ -1128,6 +1239,14 @@ pub fn layout(input: &Path, output: &Path, c: &V, default: bool) -> Res<()> {
         X::read(&text)
     };
     let mut doc = part("word/document.xml")?;
+    let mut style_root = if default || target.is_some() {
+        Some(part("word/styles.xml")?)
+    } else {
+        None
+    };
+    if default {
+        styles(style_root.as_mut().unwrap(), c);
+    }
     let mut numbers =
         if default && doc.has("w:numPr") && z.index_for_name("word/numbering.xml").is_some() {
             let mut raw = String::new();
@@ -1140,19 +1259,18 @@ pub fn layout(input: &Path, output: &Path, c: &V, default: bool) -> Res<()> {
             None
         };
     document(&mut doc, c, default, numbers.as_mut())?;
+    let inline = if let Some(target) = target {
+        fragment(&mut doc, style_root.as_mut().unwrap(), target)?
+    } else {
+        false
+    };
     for i in 0..z.len() {
         let mut file = z.by_index(i).map_err(err)?;
         let name = file.name().to_owned();
         let data = match name.as_str() {
             "word/document.xml" => xml(&doc),
             "word/numbering.xml" if numbers.is_some() => xml(numbers.as_ref().unwrap()),
-            "word/styles.xml" if default => {
-                let mut data = String::new();
-                file.read_to_string(&mut data).map_err(err)?;
-                let mut root = X::read(&data)?;
-                styles(&mut root, c);
-                xml(&root)
-            }
+            "word/styles.xml" if style_root.is_some() => xml(style_root.as_ref().unwrap()),
             "word/settings.xml" if default => {
                 let mut data = String::new();
                 file.read_to_string(&mut data).map_err(err)?;
@@ -1171,5 +1289,5 @@ pub fn layout(input: &Path, output: &Path, c: &V, default: bool) -> Res<()> {
         dest.write_all(data.as_bytes()).map_err(err)?;
     }
     dest.finish().map_err(err)?;
-    Ok(())
+    Ok(inline)
 }

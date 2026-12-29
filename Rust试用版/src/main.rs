@@ -4,6 +4,7 @@ mod runtime;
 
 mod engine;
 mod word;
+mod word_insert;
 use engine::*;
 use serde_json::{json, Value as V};
 use std::{
@@ -219,6 +220,8 @@ fn handle(op: &str, a: V) -> Res<V> {
         "pick" => pick(&a),
         "layout_file" => layout_file(&a),
         "word_layout" => word_layout(p),
+        "word_targets" if !check_mode() => word_insert::targets(),
+        "word_insert" if !check_mode() => word_insert::send(a),
         "files" => files(&a),
         "plan" => plan(&a),
         "read" if md(p) => fs::read_to_string(p)

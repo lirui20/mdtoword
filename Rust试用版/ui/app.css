@@ -91,6 +91,31 @@ dialog footer{padding:14px 0 0;border:0}#groups{margin:16px 0 9px}#form,#choiceL
 #empty{text-align:center}
 #wordCount{font-size:13px;padding-inline:10px;font-variant-numeric:tabular-nums}
 #wordCount:enabled b{color:var(--blue)}
+#convertActions{position:relative;display:flex;align-items:stretch}
+#convert{border-radius:7px 0 0 7px}
+#convertMore{border-radius:0 7px 7px 0;border-left:1px solid #ffffff54;padding:0 8px;display:grid;place-items:center}
+#convertActions svg,#wordDestination svg{flex-shrink:0;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;width:17px;height:17px}
+#convertMore svg{width:14px;height:14px}
+#convertMore[aria-expanded=true] svg{transform:rotate(180deg)}
+#convertMenu{position:absolute;bottom:calc(100% + 8px);right:0;background:white;border:1px solid var(--edge);border-radius:10px;box-shadow:0 5px 22px #133a6326;padding:5px;z-index:4;min-width:195px}
+#convertMenu button{display:flex;gap:9px;align-items:center;border:0;width:100%;min-height:37px;padding:6px 10px;font-size:14px}
+#convertMenu svg{color:var(--blue)}
+#convertMenu button[aria-checked=true]::after{content:'✓';color:var(--blue);margin-left:auto;font-weight:bold}
+#convertMenu #switchWord{border-top:1px solid var(--edge);border-radius:0 0 6px 6px;margin-top:4px;padding-top:9px}
+#sourceFooter #wordDestination{display:flex;align-items:center;justify-content:flex-end;gap:4px;min-width:0;padding:3px 5px;font-size:13px;color:var(--blue);border-color:transparent}
+#wordDestination span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#wordDestination:disabled{opacity:.65}
+#wordDialog{width:505px}
+#wordDialog h3{margin:0 0 7px}
+#wordHelp{margin:0 0 14px;color:#53698b;line-height:1.65}
+#wordList{max-height:51vh;overflow:auto;display:grid;gap:7px}
+#wordList label{background:white;display:flex;align-items:center;gap:11px;border:1px solid var(--edge);border-radius:9px;padding:11px;cursor:pointer}
+#wordList label:has(:checked){background:#ebf3ff;border-color:#598df0}
+#wordList label:has(:disabled){background:#f5f7fb;cursor:default;color:#667b98}
+#wordList input{margin:0;accent-color:var(--blue);flex-shrink:0}
+#wordList strong,#wordList small{display:block;white-space:normal;overflow-wrap:anywhere;line-height:1.5}
+#wordList small{margin-top:3px;font-size:12px}
+#wordList .unavailable{color:#aa502b}
 #workspace>article:first-child,#preview{container-type:inline-size}
 @container (max-width:490px){
  article>header,article>footer{gap:5px;padding-inline:8px}
@@ -102,6 +127,11 @@ dialog footer{padding:14px 0 0;border:0}#groups{margin:16px 0 9px}#form,#choiceL
  article>header b{font-size:14px;gap:6px}
  #findBar{padding-inline:6px}
  #hits{max-width:65px}
+}
+@container (max-width:414px){
+ #sourceFooter:has(#wordDestination:not([hidden])){flex-wrap:wrap;row-gap:4px;padding-top:5px}
+ #sourceFooter #wordDestination{order:-1;flex:0 0 100%;min-height:25px}
+ #sourceFooter #convertActions{margin-left:auto}
 }
 #counts{width:425px}
 #counts td:not(:first-child),#counts th:not(:first-child){text-align:right;font-variant-numeric:tabular-nums;width:24%}

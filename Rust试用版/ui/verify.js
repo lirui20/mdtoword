@@ -43,6 +43,79 @@ async function runTests(info){
    assert(src.selectionStart===2&&src.selectionEnd===4&&by('locator').offsetWidth>0)
   }finally{showTab(false);dbl(bar);set('')}
  })
+ await test('转换下拉菜单、Word 单文档直插和多窗口选择',async()=>{
+  const a={handle:1,name:'论文.docx',path:'A/论文.docx'},b={...a,handle:2,path:'B/论文.docx'}
+  const calls=[]
+  let rows=[a]
+  const mock=async(op,data)=>{
+   if(op==='word_targets')return rows
+   assert(op==='word_insert'&&data.mode==='docx')
+   calls.push(data.target.handle)
+   return {name:data.target.name,moved:true}
+  }
+  try{
+   by('convertMore').click()
+   assert(!by('convertMenu').hidden&&by('convert').textContent==='转换并复制')
+   key(by('insertWord'),'Escape');assert(by('convertMenu').hidden)
+   set('正文 $x_{t,i}$')
+   const size=lastCopySize
+   await insertIntoWord(mock)
+   assert(!by('wordDialog').open&&calls.join()=== '1'&&lastCopySize===size)
+   rows=[a,b,{name:'只读',reason:'只读文档'}]
+   const next=insertIntoWord(mock,true)
+   await wait(()=>by('wordDialog').open)
+   const radios=all('#wordList input')
+   assert(radios.length===3&&radios[0].checked&&radios[2].disabled)
+   radios[1].click();by('wordConfirm').click();await next
+   assert(calls.join()==='1'&&by('convert').textContent==='转换并插入 Word')
+   await runConversion(mock)
+   assert(calls.join()==='1,2'&&lastCopySize===size&&!src.readOnly)
+   rows=[]
+   const cancel=insertIntoWord(mock)
+   await wait(()=>by('wordDialog').open)
+   assert(by('wordConfirm').disabled)
+   rows=[b];by('wordRefresh').click()
+   await wait(()=>!by('wordConfirm').disabled)
+   by('wordCancel').click();await cancel
+   assert(calls.length===2&&!locked)
+  }finally{if(by('wordDialog').open)by('wordDialog').close();restoreConversion(true);set('')}
+ })
+ await test('记忆转换方式与目标文档，更新光标，失效时禁止自动改投其他文档',async()=>{
+  const a={handle:5,pid:31,path:'A/论文.docx',name:'论文.docx',start:11}
+  const b={...a,handle:6,path:'B/论文.docx'}
+  const calls=[]
+  let rows=[b,a]
+  const mock=async(op,data)=>{
+   if(op==='word_targets')return rows
+   assert(op==='word_insert')
+   calls.push([data.target.handle,data.target.start])
+   return {name:data.target.name,moved:true}
+  }
+  try{
+   set('光标跟随 $C_t$')
+   const first=insertIntoWord(mock)
+   await wait(()=>by('wordDialog').open)
+   all('#wordList input')[1].click();by('wordConfirm').click();await first
+   assert(!('start' in wordDestination)&&by('wordDestination').title.includes(a.path))
+   rows=[b,{...a,start:43}]
+   await runConversion(mock)
+   assert(JSON.stringify(calls)==='[[5,11],[5,43]]')
+   rows=[b]
+   const missing=runConversion(mock)
+   await wait(()=>by('wordDialog').open)
+   assert(by('wordConfirm').disabled&&calls.length===2)
+   by('wordCancel').click();await missing
+   assert(wordDestination.path===a.path)
+   await by('copyChoice').onclick()
+   assert(by('convert').textContent==='转换并复制'&&wordDestination.path===a.path)
+   assert(findWordDestination([{...a,handle:9}]).handle===9)
+   assert(!findWordDestination([{...a,handle:8},{...a,handle:9}]))
+   const blank={handle:3,pid:4,name:'文档 1',path:''}
+   assert(findWordDestination([blank],blank)===blank)
+   assert(!findWordDestination([{...blank,pid:7}],blank))
+   assert(!findWordDestination([blank],{unsaved:true}))
+  }finally{if(by('wordDialog').open)by('wordDialog').close();restoreConversion(true);set('')}
+ })
  await test('左侧批量粘贴、选区替换和撤销重做',async()=>{
  const old='前文和后文',plain='标题\r\n$$x=1$$\r\n正文',expected='前文标题\n$$x=1$$\n正文后文'
  set(old);src.focus();src.setSelectionRange(2,3)

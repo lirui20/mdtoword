@@ -13,7 +13,7 @@ function notice(msg,bad=false){
 by('toast').onclick=()=>by('toast').hidden=true
 function failure(e){notice(e.message||e,true);statusBar.textContent='请检查输入或转换日志';by('log').textContent+='\n'+String(e)}
 function action(id,fn){by(id).onclick=async e=>{try{await fn(e)}catch(ex){failure(ex)}}}
-const busyIds=['convert','export','edit','run','retry','merge','settings','paste','clear','insert','add','addDir','remove','removeAll','check']
+const busyIds=['convert','convertMore','insertWord','copyChoice','switchWord','wordDestination','export','edit','run','retry','merge','settings','paste','clear','insert','add','addDir','remove','removeAll','check']
 function buttons(){
  for(const id of busyIds)by(id).disabled=locked
  for(const id of ['recursive','same','tree','overwrite','dir','chooseDir','chooseWord','math','format','template','extra','toc','all','outputFiles'])by(id).disabled=locked
@@ -102,7 +102,7 @@ function invalidate(){
 function reset(){
  by('previewZoom').hidden=true
  activeFrame=null;viewer.replaceChildren();const el=document.createElement('div');el.id='empty'
- el.innerHTML='<strong>等待转换</strong>在左侧粘贴 Markdown，点击“转换并复制”后查看排版。';viewer.append(el)
+ el.innerHTML='<strong>等待转换</strong>在左侧粘贴 Markdown，点击下方的转换按钮。';viewer.append(el)
  statusBar.textContent='';by('pages').textContent='A4 快速预览';by('prev').disabled=by('next').disabled=true
 }
 function changed(e){
@@ -134,7 +134,7 @@ function showReplacement(start,end,top){
  src.scrollTop=top??(end===text.length?src.scrollHeight:src.scrollTop)
 }
 function undoReplacement(event,redo){
- if(event.isComposing||!event.cancelable)return
+ if(src.readOnly||event.isComposing||!event.cancelable)return
  const from=redo?redone:replacements,to=redo?replacements:redone
  const op=from.at(-1)
  if(!op||src.value!==(redo?op.before:op.after))return
@@ -156,7 +156,7 @@ src.addEventListener('input',e=>{
  if(!['historyUndo','historyRedo'].includes(e.inputType))redone.length=0
 })
 function insert(text,clear=false){
- if(!clear&&!text)return
+ if(src.readOnly||(!clear&&!text))return
  src.focus({preventScroll:true})
  const before=src.value,a=src.selectionStart,b=src.selectionEnd,top=src.scrollTop
  const value=text.replace(/\r\n?/g,'\n')
@@ -283,7 +283,7 @@ async function refresh(finish=false){
 action('edit',()=>{linked=!linked;scrollPos=0;mark(0);invalidate();queue(10)})
 action('prev',()=>activeFrame?.contentWindow.mdPager?.go(-1))
 action('next',()=>activeFrame?.contentWindow.mdPager?.go(1))
-action('convert',()=>job(async()=>{
+async function convertSource(target=null,request=api){
  const text=src.value;if(!text.trim())throw Error('请先输入 Markdown')
  linked=false;mark(0);output=null;by('outputFiles').hidden=true;invalidate();const ver=version
  statusBar.textContent='正在转换…';by('convert').textContent='转换中…'
@@ -291,14 +291,23 @@ action('convert',()=>job(async()=>{
  const {meta,args}=build(text,'html')
  const html=formatted(await api('convert',args),cfg)
  if(ver!==version)return
+ if(target){
+  if(!await mount(html,meta,ver,false)||ver!==version)return
+  statusBar.textContent='正在插入 Word…';by('convert').textContent='插入中…'
+  const result=await request('word_insert',{...build(text,'docx').args,target})
+  statusBar.textContent='已插入 · '+result.name
+  notice('已插入「'+result.name+'」'+(result.moved?'，可在 Word 中按 Ctrl+Z 撤销':'，请在 Word 中确认光标位置'))
+  return
+ }
  let error
  try{lastCopySize=await copy(html)}catch(e){error=e}
  if(await mount(html,meta,ver,false)){
  statusBar.textContent=error?'已转换，复制失败':'已复制 · Word 保留源格式（依次按 Alt、H、V、K）'
  notice(error?'剪贴板正忙，请重试':'转换成功，已复制到剪贴板',!!error)
  }
- }finally{by('convert').textContent='转换并复制'}
-}))
+ }finally{showConversionMode()}
+}
+action('convert',()=>runConversion())
 async function exportTo(dst){
  if(output?.doc)return api('savecopy',{src:output.doc,dst})
  const {args}=build(output?.text??src.value,'docx','',output?{}:overrides)
@@ -633,6 +642,7 @@ action('merge',()=>job(merge))
 async function start(){
  const info=await api('init')
  verify=info.verify
+ initConvertMenu(verify)
  initSplitter(verify)
  let saved
  if(!verify)try{saved=JSON.parse(localStorage.getItem('layout-v3')||localStorage.getItem('layout-v2')||'{}')}catch{}
