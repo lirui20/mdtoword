@@ -21,6 +21,7 @@ function buttons(){
  by('merge').disabled=locked||!doneFiles.length
  by('export').disabled=locked||(!output&&!src.value.trim())
  by('edit').disabled=locked||!!output
+ updateWordInsert()
  by('retry').disabled=locked||!files.some(x=>x.failed)
  by('edit').classList.toggle('primary',linked);by('edit').textContent=linked?'退出编辑':'双向编辑'
  updateLocator()
@@ -97,6 +98,7 @@ function mark(line){
 }
 function invalidate(){
  resetLocator()
+ wordPreview=null
  version++;clearTimeout(refreshTimer);pending=false;previewKey='';updateResultCount();buttons()
 }
 function reset(){
@@ -283,7 +285,7 @@ async function refresh(finish=false){
 action('edit',()=>{linked=!linked;scrollPos=0;mark(0);invalidate();queue(10)})
 action('prev',()=>activeFrame?.contentWindow.mdPager?.go(-1))
 action('next',()=>activeFrame?.contentWindow.mdPager?.go(1))
-async function convertSource(target=null,request=api){
+async function convertSource(forWord=false){
  const text=src.value;if(!text.trim())throw Error('请先输入 Markdown')
  linked=false;mark(0);output=null;by('outputFiles').hidden=true;invalidate();const ver=version
  statusBar.textContent='正在转换…';by('convert').textContent='转换中…'
@@ -291,17 +293,10 @@ async function convertSource(target=null,request=api){
  const {meta,args}=build(text,'html')
  const html=formatted(await api('convert',args),cfg)
  if(ver!==version)return
- if(target){
+ if(forWord){
   if(!await mount(html,meta,ver,false)||ver!==version)return
-  if(!await confirmLegacyMath(target,html)){
-   statusBar.textContent='已取消插入 · 可另存为 .docx 后切换目标文档'
-   return
-  }
-  if(ver!==version)return
-  statusBar.textContent='正在插入 Word…';by('convert').textContent='插入中…'
-  const result=await request('word_insert',{...build(text,'docx').args,target})
-  statusBar.textContent='已插入 · '+result.name
-  notice('已插入「'+result.name+'」'+(result.moved?'，可在 Word 中按 Ctrl+Z 撤销':'，请在 Word 中确认光标位置'))
+  wordPreview={ver,text,frame:activeFrame,settings:wordSettings(),hasMath:/<math[\s>]/i.test(html)}
+  statusBar.textContent='预览就绪 · 尚未插入'
   return
  }
  let error
@@ -312,7 +307,8 @@ async function convertSource(target=null,request=api){
  }
  }finally{showConversionMode()}
 }
-action('convert',()=>runConversion())
+action('convert',()=>job(()=>convertSource(conversionMode==='word')))
+action('confirmInsert',()=>insertIntoWord())
 async function exportTo(dst){
  if(output?.doc)return api('savecopy',{src:output.doc,dst})
  const {args}=build(output?.text??src.value,'docx','',output?{}:overrides)

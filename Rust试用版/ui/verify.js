@@ -116,6 +116,32 @@ async function runTests(info){
    assert(!findWordDestination([blank],{unsaved:true}))
   }finally{if(by('wordDialog').open)by('wordDialog').close();restoreConversion(true);set('')}
  })
+ await test('未保存时显示临时文档，空名称不影响选择和插入',async()=>{
+  const blank={handle:8,pid:1,name:'',path:''}
+  const rows=[{...blank,handle:7},blank,{...blank,handle:9,name:'文档3'}]
+  let inserted=null
+  const mock=async(op,data)=>{
+   if(op==='word_targets')return rows
+   assert(op==='word_insert')
+   inserted=data.target
+   return {name:'',moved:true}
+  }
+  try{
+   assert(wordLabel(rows[2])==='临时文档')
+   assert(wordLabel({...blank,name:'  ',path:'D:\\工作\\报告.docx'})==='报告.docx')
+   set('插入临时文档')
+   const pick=insertIntoWord(mock,true)
+   await wait(()=>by('wordDialog').open)
+   const labels=all('#wordList strong')
+   assert(labels[0].textContent.includes('临时文档 · 窗口 1')&&labels[1].textContent.includes('窗口 2'))
+   all('#wordList input')[1].click();by('wordConfirm').click();await pick
+   assert(by('toast').textContent.includes('已选择「临时文档」')&&!inserted)
+   assert(by('wordDestination').textContent.trim()==='临时文档')
+   await runConversion(mock)
+   assert(inserted===blank&&inserted.name===''&&inserted.path==='')
+   assert(by('toast').textContent.includes('已插入「临时文档」')&&statusBar.textContent==='已插入 · 临时文档')
+  }finally{if(by('wordDialog').open)by('wordDialog').close();restoreConversion(true);set('')}
+ })
  await test('旧版 DOC 的公式提示可取消、可继续，DOCX 与纯文本不打扰',async()=>{
   const old={name:'兼容.DOC',path:'D:/兼容.DOC',handle:7,pid:9}
   let count=0
