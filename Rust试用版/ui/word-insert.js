@@ -10,10 +10,10 @@ function currentWordPreview(){
   wordPreview.text===src.value&&wordPreview.settings===wordSettings()
 }
 function updateWordInsert(){
- const button=by('confirmInsert')
+ const button=by('confirmInsert'),ready=currentWordPreview()
  button.hidden=conversionMode!=='word'||!!output
- button.disabled=locked||!currentWordPreview()
- button.title=!currentWordPreview()?'请先在左侧点击「转换并预览」':
+ button.disabled=locked||!ready
+ button.title=!ready?'请先在左侧点击「转换并预览」':
   wordDestination&&!wordDestination.unsaved?'插入到「'+(wordDestination.path||wordLabel(wordDestination))+'」的当前光标处':
   '选择 Word 文档并插入已预览的内容'
 }
@@ -36,7 +36,6 @@ function showConversionMode(){
  by('copyChoice').setAttribute('aria-checked',String(!inserting))
  by('insertWord').setAttribute('aria-checked',String(inserting))
  target.hidden=!inserting
- by('sourceSpace').hidden=inserting
  target.querySelector('span').textContent=name
  target.title=path+' · 点击切换 Word 文档'
  by('switchWord').title=selected?'上次选择 · '+path:'仅选择目标文档，不插入内容'
@@ -209,14 +208,15 @@ function initConvertMenu(testing){
   if(open)by(conversionMode==='word'?'copyChoice':'insertWord').focus()
  }
  more.onclick=()=>toggle(menu.hidden)
- function chooseMode(mode){
-  toggle(false);rememberConversion(mode)
-  if(mode==='word')showTab(false)
-  statusBar.textContent=mode==='copy'?'点击「转换并复制」复制内容':
-   currentWordPreview()?'预览就绪 · 尚未插入':'请先转换并预览，再确认插入'
+ by('copyChoice').onclick=()=>{
+  toggle(false);rememberConversion('copy')
+  if(!src.value.trim()){statusBar.textContent='请先输入 Markdown';return}
+  return by('convert').onclick()
  }
- by('copyChoice').onclick=()=>chooseMode('copy')
- by('insertWord').onclick=()=>chooseMode('word')
+ by('insertWord').onclick=()=>{
+  toggle(false);rememberConversion('word');showTab(false)
+  statusBar.textContent=currentWordPreview()?'预览就绪 · 尚未插入':'请先转换并预览，再确认插入'
+ }
  by('switchWord').onclick=by('wordDestination').onclick=()=>{
   toggle(false);return insertIntoWord(api,true)
  }

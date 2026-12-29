@@ -110,7 +110,7 @@ function reset(){
 function changed(e){
  output=null;by('outputFiles').hidden=true;focusLine=0;highlight(e?.inputType==='insertFromPaste');invalidate()
  if(!src.value.trim()){overrides={};reset();return}
- if(linked)queue(240);else statusBar.textContent='输入已修改，请重新转换'
+ if(linked)queue(240);else statusBar.textContent=conversionMode==='word'?'输入已修改，请重新预览':'输入已修改，请重新转换'
 }
 src.oninput=changed
 // Programmatic textarea replacement is fast for multi-line text, but WebView2
@@ -277,7 +277,7 @@ async function refresh(finish=false){
  if(ver!==version)return
  if(edit&&!markup.includes('class="mdw-'))throw Error('双向编辑需要使用 Markdown 输入格式')
  if(await mount(formatted(markup,cfg),meta,ver,edit)){
-  statusBar.textContent=edit?'双击编辑并定位左侧原文':'双击预览定位左侧原文'
+  statusBar.textContent=edit?'双击编辑并定位左侧原文':conversionMode==='word'?'插入前请点击「转换并预览」':'双击预览定位左侧原文'
   finishLocator()
  }
  }catch(e){if(ver===version){resetLocator();failure(e);if(finish)activeFrame?.contentWindow.resumeBlockEdit?.(version)}}finally{rendering=false;if(pending){pending=false;queue(10,finish)}}
@@ -287,6 +287,7 @@ action('prev',()=>activeFrame?.contentWindow.mdPager?.go(-1))
 action('next',()=>activeFrame?.contentWindow.mdPager?.go(1))
 async function convertSource(forWord=false){
  const text=src.value;if(!text.trim())throw Error('请先输入 Markdown')
+ if(forWord)showTab(false)
  linked=false;mark(0);output=null;by('outputFiles').hidden=true;invalidate();const ver=version
  statusBar.textContent='正在转换…';by('convert').textContent='转换中…'
  try{

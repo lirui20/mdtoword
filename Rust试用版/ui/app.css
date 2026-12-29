@@ -102,7 +102,8 @@ dialog footer{padding:14px 0 0;border:0}#groups{margin:16px 0 9px}#form,#choiceL
 #convertMenu svg{color:var(--blue)}
 #convertMenu button[aria-checked=true]::after{content:'✓';color:var(--blue);margin-left:auto;font-weight:bold}
 #convertMenu #switchWord{border-top:1px solid var(--edge);border-radius:0 0 6px 6px;margin-top:4px;padding-top:9px}
-#sourceFooter #wordDestination{display:flex;align-items:center;justify-content:flex-end;gap:4px;min-width:0;padding:3px 5px;font-size:13px;color:var(--blue);border-color:transparent}
+#sourceSpace{display:flex;justify-content:flex-end}
+#sourceFooter #wordDestination{display:flex;align-items:center;gap:4px;min-width:0;padding:3px 5px;font-size:13px;color:var(--blue);border-color:transparent}
 #wordDestination span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #wordDestination:disabled{opacity:.65}
 #wordDialog,#legacyWord{width:505px}
@@ -117,6 +118,11 @@ dialog footer{padding:14px 0 0;border:0}#groups{margin:16px 0 9px}#form,#choiceL
 #wordList small{margin-top:3px;font-size:12px}
 #wordList .unavailable{color:#aa502b}
 #workspace>article:first-child,#preview{container-type:inline-size}
+@container (max-width:550px){
+ #preview>header:has(#confirmInsert:not([hidden])){flex-wrap:wrap;row-gap:4px;padding-block:6px}
+ #preview>header:has(#confirmInsert:not([hidden])) b{margin-right:auto}
+ #preview>header:has(#confirmInsert:not([hidden])) #status:not(:empty){order:1;flex:0 0 100%}
+}
 @container (max-width:490px){
  article>header,article>footer{gap:5px;padding-inline:8px}
  article>header button,article>footer button,#wordCount{font-size:13px;padding-inline:7px}
@@ -130,7 +136,8 @@ dialog footer{padding:14px 0 0;border:0}#groups{margin:16px 0 9px}#form,#choiceL
 }
 @container (max-width:414px){
  #sourceFooter:has(#wordDestination:not([hidden])){flex-wrap:wrap;row-gap:4px;padding-top:5px}
- #sourceFooter #wordDestination{order:-1;flex:0 0 100%;min-height:25px}
+ #sourceSpace:has(#wordDestination:not([hidden])){order:-1;flex:0 0 100%}
+ #sourceFooter #wordDestination{min-height:25px}
  #sourceFooter #convertActions{margin-left:auto}
 }
 #counts{width:425px}

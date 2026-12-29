@@ -43,7 +43,47 @@ async function runTests(info){
    assert(src.selectionStart===2&&src.selectionEnd===4&&by('locator').offsetWidth>0)
   }finally{showTab(false);dbl(bar);set('')}
  })
- await test('转换下拉菜单、Word 单文档直插和多窗口选择',async()=>{
+ await test('插入菜单只切换模式，预览后再确认插入，修改后旧预览失效',async()=>{
+  const confirm=by('confirmInsert'),size=lastCopySize
+  try{
+   set('第一版 $x$')
+   await run('insertWord')
+   assert(conversionMode==='word'&&!confirm.hidden&&confirm.disabled&&!wordPreview)
+   await run('convert')
+   assert(wordPreview&&q('math')&&!confirm.disabled&&lastCopySize===size)
+   await run('convert')
+   assert(wordPreview&&wordPreview.frame===activeFrame&&!confirm.disabled)
+   set('第二版')
+   assert(confirm.disabled&&!wordPreview)
+   let calls=0
+   await insertIntoWord(async()=>{calls++})
+   assert(!calls)
+   await run('convert')
+   assert(!confirm.disabled&&q('main').textContent.includes('第二版'))
+   refreshOptions()
+   assert(confirm.disabled&&!wordPreview)
+   assert(lastCopySize===size)
+  }finally{restoreConversion(true);set('')}
+ })
+ await test('菜单选中转换并复制立即执行一次，空输入保留剪贴板',async()=>{
+  const before=copySerial
+  try{
+   set('菜单复制测试')
+   await run('insertWord')
+   assert(copySerial===before&&!wordPreview)
+   by('convertMore').click()
+   await run('copyChoice')
+   assert(by('convertMenu').hidden&&by('confirmInsert').hidden&&conversionMode==='copy')
+   assert(copySerial===before+1&&lastCopySize>0&&q('main').textContent.includes('菜单复制测试'))
+   set('更新后的内容')
+   await run('copyChoice')
+   assert(copySerial===before+2&&q('main').textContent.includes('更新后的内容'))
+   set('  ')
+   await run('copyChoice')
+   assert(copySerial===before+2)
+  }finally{restoreConversion(true);set('')}
+ })
+ await test('预览与插入分开、单文档首次确认和多窗口切换',async()=>{
   const a={handle:1,name:'论文.docx',path:'A/论文.docx'},b={...a,handle:2,path:'B/论文.docx'}
   const calls=[]
   let rows=[a]
@@ -59,17 +99,24 @@ async function runTests(info){
    key(by('insertWord'),'Escape');assert(by('convertMenu').hidden)
    set('正文 $x_{t,i}$')
    const size=lastCopySize
-   await insertIntoWord(mock)
+   await run('insertWord');await run('convert')
+   const first=insertIntoWord(mock)
+   await wait(()=>by('wordDialog').open)
+   assert(calls.length===0&&all('#wordList input').length===1)
+   by('wordConfirm').click();await first
    assert(!by('wordDialog').open&&calls.join()=== '1'&&lastCopySize===size)
+   assert(by('confirmInsert').disabled)
+   await run('convert')
    rows=[a,b,{name:'只读',reason:'只读文档'}]
    const next=insertIntoWord(mock,true)
    await wait(()=>by('wordDialog').open)
    const radios=all('#wordList input')
    assert(radios.length===3&&radios[0].checked&&radios[2].disabled)
    radios[1].click();by('wordConfirm').click();await next
-   assert(calls.join()==='1'&&by('convert').textContent==='转换并插入 Word')
-   await runConversion(mock)
+   assert(calls.join()==='1'&&by('convert').textContent==='转换并预览')
+   await insertIntoWord(mock)
    assert(calls.join()==='1,2'&&lastCopySize===size&&!src.readOnly)
+   await run('convert')
    rows=[]
    const cancel=insertIntoWord(mock)
    await wait(()=>by('wordDialog').open)
@@ -77,7 +124,7 @@ async function runTests(info){
    rows=[b];by('wordRefresh').click()
    await wait(()=>!by('wordConfirm').disabled)
    by('wordCancel').click();await cancel
-   assert(calls.length===2&&!locked)
+   assert(calls.length===2&&!locked&&!by('confirmInsert').disabled)
   }finally{if(by('wordDialog').open)by('wordDialog').close();restoreConversion(true);set('')}
  })
  await test('记忆转换方式与目标文档，更新光标，失效时禁止自动改投其他文档',async()=>{
@@ -93,15 +140,19 @@ async function runTests(info){
   }
   try{
    set('光标跟随 $C_t$')
+   await run('insertWord');await run('convert')
    const first=insertIntoWord(mock)
    await wait(()=>by('wordDialog').open)
    all('#wordList input')[1].click();by('wordConfirm').click();await first
    assert(!('start' in wordDestination)&&by('wordDestination').title.includes(a.path))
    rows=[b,{...a,start:43}]
-   await runConversion(mock)
+   await run('convert')
+   assert(calls.length===1)
+   await Promise.all([insertIntoWord(mock),insertIntoWord(mock)])
    assert(JSON.stringify(calls)==='[[5,11],[5,43]]')
    rows=[b]
-   const missing=runConversion(mock)
+   await run('convert')
+   const missing=insertIntoWord(mock)
    await wait(()=>by('wordDialog').open)
    assert(by('wordConfirm').disabled&&calls.length===2)
    by('wordCancel').click();await missing
@@ -137,7 +188,10 @@ async function runTests(info){
    all('#wordList input')[1].click();by('wordConfirm').click();await pick
    assert(by('toast').textContent.includes('已选择「临时文档」')&&!inserted)
    assert(by('wordDestination').textContent.trim()==='临时文档')
-   await runConversion(mock)
+   const target=by('wordDestination'),icon=target.querySelector('svg')
+   assert(icon.getBoundingClientRect().left-target.getBoundingClientRect().left<=7,'文档按钮左侧有多余的点击区域')
+   assert(Math.abs(target.getBoundingClientRect().right-by('sourceSpace').getBoundingClientRect().right)<1,'文档按钮没有保持右对齐')
+   await run('convert');await insertIntoWord(mock)
    assert(inserted===blank&&inserted.name===''&&inserted.path==='')
    assert(by('toast').textContent.includes('已插入「临时文档」')&&statusBar.textContent==='已插入 · 临时文档')
   }finally{if(by('wordDialog').open)by('wordDialog').close();restoreConversion(true);set('')}
@@ -151,18 +205,19 @@ async function runTests(info){
    return {name:old.name,moved:true}
   }
   try{
-   assert(await confirmLegacyMath(old,'普通文字'))
-   assert(await confirmLegacyMath({...old,path:'D:/新文件.docx'},'<math>'))
+   assert(await confirmLegacyMath(old,false))
+   assert(await confirmLegacyMath({...old,path:'D:/新文件.docx'},true))
    set('这里有公式 $x_{t,i}$')
+   rememberConversion('word',old);await run('convert')
    const stop=insertIntoWord(mock)
    await wait(()=>by('legacyWord').open)
    assert(by('legacyName').textContent===old.name)
    by('legacyCancel').click();await stop
    assert(count===0&&!src.readOnly)
-   const go=runConversion(mock)
+   const go=insertIntoWord(mock)
    await wait(()=>by('legacyWord').open)
    by('legacyContinue').click();await go
-   assert(count===1&&await confirmLegacyMath(old,'<math>'))
+   assert(count===1&&await confirmLegacyMath(old,true))
   }finally{
    if(by('legacyWord').open)by('legacyWord').close()
    legacyAllowed.clear();restoreConversion(true);set('')
