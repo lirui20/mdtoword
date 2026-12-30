@@ -414,6 +414,7 @@ async function runTests(info){
       const d=frame.contentDocument,main=d.querySelector('main')
       main.className='paged'
       main.innerHTML='<div class="paper"><div class="content">'+page+'</div></div>'
+      layoutCitationTables(main)
       const paper=main.firstElementChild
       paper.style.padding='2.5cm'
       const head=d.querySelector('th:nth-child(3)'),sup=head.querySelector('sup')

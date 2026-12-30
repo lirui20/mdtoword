@@ -211,6 +211,7 @@ async function mount(html,meta,ver,edit){
  const w=frame.contentWindow,d=w.document,main=d.querySelector('main')
  if(!main||!w.startPreview){frame.remove();throw Error('预览脚本加载失败')}
  main.innerHTML=html
+ layoutCitationTables(main)
  const style=d.createElement('style')
  style.textContent='.paper{padding:'+cfg.top+'cm '+cfg.right+'cm '+cfg.bottom+'cm '+(cfg.left+cfg.gutter)+'cm}.pageNo{right:'+cfg.right+'cm}'
  d.head.append(style)

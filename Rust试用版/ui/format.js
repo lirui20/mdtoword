@@ -79,6 +79,17 @@ function sanitize(root,c){
   }
  }
 }
+function layoutCitationTables(main){
+ // The packaged preview can ignore inline styles when parsing HTML. Apply
+ // the formatter's sanitized column and font rules to the live table too.
+ for(const table of all('table',main)){
+  if(!table.tHead?.querySelector('.mdw-citation'))continue
+  for(const el of [table,...all('col,caption,th,td,p',table)]){
+   const css=el.getAttribute('style')
+   if(css&&!el.style.length)el.style.cssText=css
+  }
+ }
+}
 function formatTables(root,c,book){
  const three=c.table==='三线表',grid=c.table==='普通网格'
  const lines=c.tableLines?.kind===c.table?c.tableLines:null
