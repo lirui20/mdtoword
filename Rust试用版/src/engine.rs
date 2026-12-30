@@ -507,6 +507,24 @@ pub fn convert(a: &V) -> Res<V> {
         .tempfile_in(scratch())
         .map_err(err)?;
     filter.write_all(lua.as_bytes()).map_err(err)?;
+    if on(a, "superscriptCitations") {
+        // The Word fragment uses the actual target column, not the preview page.
+        let margins: f64 = ["left", "right", "gutter"]
+            .iter()
+            .filter_map(|key| cfg[*key].as_f64())
+            .sum();
+        let width = a["fragment"]["widthTwips"]
+            .as_i64()
+            .map_or((21. - margins) * 72. / 2.54, |twips| twips as f64 / 20.);
+        let font = cfg["cell"].as_f64().unwrap_or(10.5);
+        let padding = if s(cfg, "table") == "三线表" { 6 } else { 15 };
+        writeln!(
+            filter,
+            "\nlocal page_pt, cell_pt, pad_pt = {width}, {font}, {padding}\n{}",
+            include_str!("citations.lua")
+        )
+        .map_err(err)?;
+    }
     cmd.args(["-f", &fmt, "--lua-filter"]).arg(filter.path());
     if on(a, "toc") {
         cmd.arg("--toc");

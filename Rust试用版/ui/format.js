@@ -42,6 +42,14 @@ function sanitize(root,c){
   const width=el.style?.width||el.getAttribute('width'),height=el.style?.height||el.getAttribute('height')
   for(const a of Array.from(el.attributes))if(!allowedAttrs.has(a.name))el.removeAttribute(a.name)
   if(/^(mdw-\d+|md2word-equation|mdw-ref|subtitle)$/.test(cls))el.setAttribute('class',cls)
+  if(tag==='span'&&cls==='mdw-citation'&&el.firstElementChild?.localName==='sup'){
+   el.className=cls
+   // Keep the end of a Chinese word with the marker even in a narrow preview.
+   // Moving text nodes preserves copying, counts and source locations.
+   const prev=el.previousSibling
+   const tail=prev?.nodeType===Node.TEXT_NODE&&prev.data.match(/\p{Script=Han}{1,3}$/u)
+   if(tail)el.prepend(prev.splitText(tail.index))
+  }
   if(['left','right','center'].includes(align))el.setAttribute('align',align)
   if(tag==='math'){
    el.setAttribute('xmlns','http://www.w3.org/1998/Math/MathML')
@@ -411,6 +419,19 @@ async function clipboardHtml(html,latin=cfg.latin){
   const style=(cell.getAttribute('style')||'').split('vertical-align:')[0]
   paint(p,style.includes('margin-top:')?style:style+'margin:0;')
   p.append(...cell.childNodes);cell.append(p)
+ }
+ // Word may discard colgroup and shrink the citation column when importing HTML.
+ for(const table of all('table',root)){
+  if(!table.tHead?.querySelector('.mdw-citation'))continue
+  const widths=all(':scope > colgroup > col',table).map(col=>col.style.width)
+  if(!widths.length||widths.some(w=>!w.endsWith('%'))||table.querySelector('[colspan],[rowspan]'))continue
+  for(const row of table.rows){
+   if(row.cells.length!==widths.length)continue
+   Array.from(row.cells).forEach((cell,i)=>{
+    cell.setAttribute('width',widths[i])
+    paint(cell,'width:'+widths[i]+';'+cell.getAttribute('style'))
+   })
+  }
  }
  wordParagraphs(root)
  if(!root.querySelector('math'))return t.innerHTML

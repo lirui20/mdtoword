@@ -383,6 +383,67 @@ async function runTests(info){
    assert(!Object.hasOwn(profiles,renamed)&&profileName===config.handbook)
   }finally{by('presetDialog').close();by('layout').close()}
  })
+ await test('仅内置本科模板将正文和加粗表头的文献引用转为上标',async()=>{
+  const raw=['**表 1-1 现有典型结构与本设计核心性能对比**','',
+   '| **对比维度** | **传统专用固定吸具** | **串联式可摆动吸取器[3]** | **本设计模块化真空末端执行器** |',
+   '| -------- | ------------ | ------------------ | ---------------------------------------------- |',
+   '| 角度调节范围 | 固定不可调 | ±15° 小摆角 | 0°～90° 并行万向球头自由调节 |','',
+   '已有研究[1, 3–5]和对比[2][6]。行内代码 `x[4]`，公式 $x[7]$，[[8]](https://example.com)。','',
+   '## 参考文献','','[3] 作者，文献题名。','','## 附录','','补充说明[2，6]。'].join('\n')
+  const saved={cfg,profileName}
+  try{
+   for(const name of [config.handbook,defaults.preset,'论文副本']){
+    profileName=name
+    cfg={...config.presets[name===defaults.preset?name:config.handbook]}
+    const enabled=name===config.handbook
+    const expected=enabled?'[3]|[1, 3–5]|[2]|[6]|[2，6]':''
+    const page=formatted(await api('convert',build(raw,'html').args),cfg)
+    for(const html of [page,await clipboardHtml(page),await api('convert',build(raw,'edit').args)]){
+     const root=document.createElement('template')
+     root.innerHTML=html
+     assert(all('sup',root.content).map(x=>x.textContent).join('|')===expected,name+' 引用范围')
+     assert(!!root.content.querySelector('th strong sup')===enabled,name+' 表头上标')
+     assert(root.content.querySelector('th:nth-child(3)').textContent.trim()==='串联式可摆动吸取器[3]')
+    }
+    if(enabled){
+     const frame=document.createElement('iframe')
+     frame.style.cssText='visibility:hidden;position:absolute;width:850px'
+     try{
+      const loaded=new Promise(resolve=>frame.onload=resolve)
+      frame.src='paper.html';document.body.append(frame);await loaded
+      const d=frame.contentDocument,main=d.querySelector('main')
+      main.className='paged'
+      main.innerHTML='<div class="paper"><div class="content">'+page+'</div></div>'
+      const paper=main.firstElementChild
+      paper.style.padding='2.5cm'
+      const head=d.querySelector('th:nth-child(3)'),sup=head.querySelector('sup')
+      for(const cm of [16,10]){
+       paper.style.width=(cm+5)+'cm'
+       const range=d.createRange(),tail=sup.previousSibling
+       range.setStart(tail,tail.length-1);range.setEnd(tail,tail.length)
+       const last=range.getBoundingClientRect(),ref=sup.getBoundingClientRect()
+       assert(Math.abs(last.right-ref.left)<1&&ref.top<last.top&&ref.bottom>last.top,'上标与末字错位 '+cm)
+       assert(head.scrollWidth<=head.clientWidth+1,'表头溢出')
+       if(cm===16){
+        range.setStart(head.firstElementChild.firstChild,0);range.setEnd(head.firstElementChild.firstChild,1)
+        const first=range.getBoundingClientRect()
+        assert(first.bottom>last.top&&first.top<last.bottom,'表头首末字未在同一行 '+[first.top,last.top,head.clientWidth,paper.clientWidth])
+       }
+      }
+     }finally{frame.remove()}
+    }
+    const args=build(raw,'docx').args
+    for(const mode of ['docx','word-fragment']){
+     const src=dir+'引用-'+mode+'.docx'
+     await api('convert',{...args,mode,dst:src,overwrite:true,fragment:{widthTwips:8100}})
+     const parts=await api('word_layout',{src})
+     const xml=new DOMParser().parseFromString(parts.document,'application/xml')
+     const raised=Array.from(xml.getElementsByTagName('w:vertAlign')).filter(v=>v.getAttribute('w:val')==='superscript')
+     assert(raised.map(v=>v.parentNode.parentNode.textContent).join('|')===expected,name+' '+mode)
+    }
+   }
+  }finally{cfg=saved.cfg;profileName=saved.profileName}
+ })
  await test('六级标题的剪贴板段前段后保留 Word 行单位',async()=>{
   const raw=Array.from({length:6},(_,i)=>'<h'+(i+1)+'>标题</h'+(i+1)+'>').join('')
   for(const c of [...Object.values(config.presets),{...cfg,headingBefore:1,headingAfter:.25}]){
@@ -815,7 +876,7 @@ $$a=1\quad b=2\qquad c=\frac{3}{4}$$`
  })
  for(const [caseIndex,item] of (info.cases||[]).entries()){
  await test('对照样本 '+item.name,async()=>{
-  cfg={...item.cfg};overrides={};linked=false;output=null
+  cfg={...item.cfg};profileName=item.activeProfile||cfg.preset;overrides={};linked=false;output=null
   set(item.md)
   const advanced=item.template?{template:item.template,toc:true,extra:'--number-sections'}:{}
   const source=build(item.md,'html')

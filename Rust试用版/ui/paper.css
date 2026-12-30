@@ -16,6 +16,8 @@ main.paged {--fit:1; width:auto; max-width:none; margin:0; padding:12px 0;
         background:white; transform:scale(var(--fit)); transform-origin:top left}
 .content {height:100%; display:flow-root}
 .content > :first-child {margin-top:0 !important}
+.mdw-citation {white-space:nowrap; overflow-wrap:normal}
+.mdw-citation > sup {font-size:70%; vertical-align:0.58em; line-height:0}
 .content math[display=block] {max-width:100%; overflow:visible}
 .content p:has(>math[display=block]), .content td:has(>math[display=block]) {
     overflow-x:auto; overflow-y:hidden; scrollbar-width:thin

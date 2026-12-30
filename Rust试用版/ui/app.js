@@ -175,7 +175,11 @@ src.addEventListener('paste',e=>{
 })
 action('clear',()=>insert('',true))
 action('paste',async()=>insert(await api('paste')))
-function options(){return {math:by('math').checked,format:by('format').value.trim()||'markdown',toc:by('toc').checked,template:by('template').value.trim(),extra:by('extra').value.trim(),cfg}}
+function options(){
+ // A custom template can share the handbook's base preset and all its settings.
+ const superscriptCitations=profileName===config.handbook&&cfg.preset===config.handbook
+ return {math:by('math').checked,format:by('format').value.trim()||'markdown',toc:by('toc').checked,template:by('template').value.trim(),extra:by('extra').value.trim(),cfg,superscriptCitations}
+}
 function build(text,mode,folder='',rules=overrides){
  const opts=options(),edit=mode==='edit'
  if(!/^markdown(?:[+-]|$)/.test(opts.format)){
@@ -463,8 +467,8 @@ action('dismiss',()=>by('layout').close())
 action('apply',()=>{
  drafts[draftName]={...draft}
  if(!verify)localStorage.setItem('layout-v3',JSON.stringify({...draft,activeProfile:draftName,profiles:drafts}))
+ const changed=profileName!==draftName||JSON.stringify(cfg)!==JSON.stringify(draft)
  profiles=drafts;profileName=draftName
- const changed=JSON.stringify(cfg)!==JSON.stringify(draft)
  if(['numbering','start','chapter_mode','chapter','separator'].some(k=>cfg[k]!==draft[k]))overrides={}
  cfg={...draft};by('settings').title=profileName
  by('layout').close()
